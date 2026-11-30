@@ -82,13 +82,20 @@ def _use_yahoo_prices() -> str:
 
 # ── ① 시장 신호 ─────────────────────────────────────────────────────────────
 
+def _fa_key() -> dict:
+    """11-30 인선(매매 규칙은 블랙박스): FA여정의 엔진 판단·CAPE 주소는 내부 열쇠가 있어야 열린다(Secret Manager fa-internal-key = GitHub Secret FA_INTERNAL_KEY)."""
+    import os
+    k = os.environ.get("FA_INTERNAL_KEY", "").strip()
+    return {"x-fa-key": k} if k else {}
+
+
 def _journey_cape() -> dict:
     """FA여정 엔진이 오늘 계산에 쓴 CAPE 출처·마지막 달(/api/cape). 마지막 달이 2달 넘게 지났으면 stale=True."""
     from datetime import date as _date
 
     import requests
     try:
-        r = requests.get("https://fa-journey-391404582003.us-central1.run.app/api/cape", timeout=20)
+        r = requests.get("https://fa-journey-391404582003.us-central1.run.app/api/cape", timeout=20, headers=_fa_key())
         r.raise_for_status()
         j = r.json()
         last = j["months"][-1][:7]
@@ -106,7 +113,7 @@ def _engine_compare(day: str, fg: float, target: float, rsi: float, hot: bool, d
     허용 차이: F&G 3점(자동매매는 아침 실시간 값, 엔진은 마감 직전 값), 목표 비중 5%p(엔진은 나스닥100 으로 만든 3배라 실제 TQQQ 와 조금 다름), RSI 3."""
     import requests
     try:
-        r = requests.get("https://fa-journey-391404582003.us-central1.run.app/api/today", timeout=20)
+        r = requests.get("https://fa-journey-391404582003.us-central1.run.app/api/today", timeout=20, headers=_fa_key())
         r.raise_for_status()
         e = r.json()
     except Exception as ex:  # noqa: BLE001

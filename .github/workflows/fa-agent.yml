@@ -55,6 +55,7 @@ jobs:
           FA_AGENT_MODEL: ${{ vars.FA_AGENT_MODEL }}
           FA_AGENT_USE_BROKER: "1"
           FA_AGENT_ENV: github
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL || 'https://us.cloud.langfuse.com' }}
