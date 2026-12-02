@@ -61,6 +61,7 @@ jobs:
           KIS_PAPER_STOCK: ${{ secrets.KIS_PAPER_STOCK }}
           KIWOOM_PAPER_APP_KEY: ${{ secrets.KIWOOM_PAPER_APP_KEY }}
           KIWOOM_PAPER_APP_SECRET: ${{ secrets.KIWOOM_PAPER_APP_SECRET }}
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}   # 12-02: CAPE 세 번째 보험(FA여정 엔진 CAPE)
           KIWOOM_PAPER_OVERSEAS_APP_KEY: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_KEY }}
           KIWOOM_PAPER_OVERSEAS_APP_SECRET: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

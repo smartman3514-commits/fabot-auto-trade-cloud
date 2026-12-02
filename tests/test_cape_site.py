@@ -83,7 +83,7 @@ _MULTPL = [(_date(1871 + i // 12, i % 12 + 1, 1), 15.0 * (1.0012 ** i)) for i in
 _SHILLER = [(d, v * 0.999, 7722.72) for d, v in _MULTPL[:-1]]
 
 
-def _patch(monkeypatch, multpl=True, shiller=True, now=38.79, own=38.77):
+def _patch(monkeypatch, multpl=True, shiller=True, now=38.79, own=38.77, fa=False):
     def boom(*a, **k):
         raise RuntimeError("막힘")
     monkeypatch.setattr(v2, "fetch_cape_monthly", (lambda: list(_MULTPL)) if multpl else boom)
@@ -91,6 +91,9 @@ def _patch(monkeypatch, multpl=True, shiller=True, now=38.79, own=38.77):
                                                        "stamp": "4:00 PM EST, Thu Nov 5", "closed": True}) if multpl else boom)
     monkeypatch.setattr(v2, "fetch_shiller_monthly", (lambda: list(_SHILLER)) if shiller else boom)
     monkeypatch.setattr(v2, "own_cape", lambda sh: own)
+    monkeypatch.setattr(v2, "fetch_fa_cape", (lambda: [(d, v) for d, v in _MULTPL[:-1]]) if fa else boom)
+    monkeypatch.setattr(v2, "spx_now", lambda: 7800.0)
+    monkeypatch.setattr(v2, "spx_month_avg", lambda m: 7722.72)
 
 
 def test_normal_uses_multpl_and_shows_own(monkeypatch):
@@ -111,6 +114,16 @@ def test_both_down_blocks(monkeypatch):
     _patch(monkeypatch, multpl=False, shiller=False)
     c = v2.cape_block()
     assert c["hot"] is True and c["cape"] is None and "막는 쪽" in c["error"]
+
+
+def test_multpl_and_shiller_down_uses_fa_journey(monkeypatch):
+    """12-02 인선(CAPE 자료가 불안): multpl·실러가 다 막혀도 FA여정 엔진 CAPE + 오늘 S&P500 으로 판정한다."""
+    _patch(monkeypatch, multpl=False, shiller=False, fa=True)
+    c = v2.cape_block()
+    last = _MULTPL[-2][1]
+    assert c["source"] == "FA여정 엔진 CAPE" and c.get("error") is None
+    assert abs(c["cape"] - round(7800.0 * last / 7722.72, 2)) < 1e-9 and c["line"] > 0
+    assert "FA여정 엔진 CAPE 로 판정" in c["mismatch"]
 
 
 def test_big_gap_is_flagged(monkeypatch):

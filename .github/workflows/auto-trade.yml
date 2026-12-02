@@ -120,6 +120,7 @@ jobs:
           # 키움은 모의 키가 국내용/해외용으로 완전히 분리돼 있다 — TQQQ 실행에 필요(2026-09-18)
           KIWOOM_PAPER_OVERSEAS_APP_KEY: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_KEY }}
           KIWOOM_PAPER_OVERSEAS_APP_SECRET: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_SECRET }}
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}   # 12-02: CAPE 세 번째 보험(FA여정 엔진 CAPE)
           DRY_RUN_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
         run: |
           VOICE_BRIEFING_TAG=kis python -u auto_trade_loop.py --realtime $DRY_RUN_FLAG > kis_result.txt 2>&1 &
@@ -156,6 +157,7 @@ jobs:
           KIWOOM_PAPER_APP_SECRET: ${{ secrets.KIWOOM_PAPER_APP_SECRET }}
           KIWOOM_PAPER_OVERSEAS_APP_KEY: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_KEY }}
           KIWOOM_PAPER_OVERSEAS_APP_SECRET: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_SECRET }}
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}   # 12-02: CAPE 세 번째 보험(FA여정 엔진 CAPE)
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |

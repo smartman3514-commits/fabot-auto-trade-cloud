@@ -425,6 +425,33 @@ def spx_now() -> float:
     return float(r.json()["chart"]["result"][0]["meta"]["regularMarketPrice"])
 
 
+FA_CAPE_URL = "https://fa-journey-391404582003.us-central1.run.app/api/cape"
+
+
+def fetch_fa_cape() -> list[tuple[date, float]]:
+    """2026-12-02 인선("CAPE 자료가 불안해서"): multpl·실러가 다 막히면 FA여정 엔진이 쓴 CAPE 월별 값을 받는다.
+    엔진은 공식 값이 빈 달을 S&P500 월평균 ÷ E10 으로 직접 채운다(fa-journey data.own_cape_fill) — FA여정과 같은 값으로 판정."""
+    import os
+    key = os.environ.get("FA_INTERNAL_KEY", "").strip()
+    if not key:
+        raise RuntimeError("FA_INTERNAL_KEY 없음")
+    r = requests.get(FA_CAPE_URL, headers={"x-fa-key": key, "User-Agent": "Mozilla/5.0"}, timeout=20)
+    r.raise_for_status()
+    j = r.json()
+    out = [(date.fromisoformat(m), float(c)) for m, c in zip(j["months"], j["cape"])]
+    if len(out) < 600:
+        raise RuntimeError(f"FA여정 CAPE 기록이 너무 적음({len(out)}개)")
+    return out
+
+
+def spx_month_avg(month: date) -> float:
+    """그 달 S&P500 평균 종가(야후 일봉) — 엔진 CAPE 와 같은 '월평균' 기준으로 오늘 값을 늘려 쓰려고."""
+    vals = [c for d, c in fetch_daily_closes("%5EGSPC", "6mo") if d.year == month.year and d.month == month.month]
+    if not vals:
+        raise RuntimeError(f"{month:%Y-%m} S&P500 일봉 없음")
+    return sum(vals) / len(vals)
+
+
 def own_cape(shiller: list[tuple[date, float, float]]) -> float:
     _, c, p = shiller[-1]
     return spx_now() * c / p
@@ -455,10 +482,30 @@ def cape_block() -> dict:
         out["own"] = round(own_cape(shiller), 2)
     except Exception as exc:  # noqa: BLE001
         notes.append(f"직접 계산(실러) 실패({exc})")
-    if series is None:
-        if shiller is None or out["own"] is None:
+    if series is None and (shiller is None or out["own"] is None):
+        # 12-02: 세 번째 보험 — FA여정 엔진 CAPE(직접 계산 포함) + 오늘 S&P500 으로 늘린 값
+        try:
+            fa = fetch_fa_cape()
+            series = list(fa)
+            try:
+                series.append((date.today(), round(spx_now() * fa[-1][1] / spx_month_avg(fa[-1][0]), 2)))
+            except Exception as exc:  # noqa: BLE001 — 오늘 값을 못 늘려도 지난달 값으로 판정
+                notes.append(f"오늘 S&P500 로 늘리기 실패({exc}) — 지난달 값으로")
+            out["source"] = "FA여정 엔진 CAPE"
+            notes.append("multpl·실러 대신 FA여정 엔진 CAPE 로 판정")
+            vals = np.log([v for _, v in series])
+            t = np.arange(len(vals), dtype=float)
+            b, a = np.polyfit(t[:-1], vals[:-1], 1)
+            out["line"] = math.exp(a + b * t[-1]) * CAPE_K
+            out["as_of"], out["cape"] = series[-1]
+            out["mismatch"] = " · ".join(notes)
+            out["hot"] = out["cape"] > out["line"]
+            return out
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"FA여정 CAPE 실패({exc})")
             return {"hot": True, "cape": None, "line": None, "as_of": None,
                     "error": "CAPE 조회 실패 — 매수를 막는 쪽으로 둠: " + " · ".join(notes)}
+    if series is None:
         # 실러 월별(지난달까지) + 오늘 직접 계산 값을 multpl 표와 같은 모양으로
         series = [(d, c) for d, c, _ in shiller] + [(date.today(), out["own"])]
         out["source"] = "실러 원자료+S&P500 직접 계산"
