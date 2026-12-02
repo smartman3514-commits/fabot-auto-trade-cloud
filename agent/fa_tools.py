@@ -189,7 +189,7 @@ def rule_plan(account: str = "한투 v2") -> dict:
         us = v2.plan_us(ctx["pos"], ctx["fg"], ctx["fear"], ctx["cape"], ctx["prices"], ctx["today_us"], tq_closes=ctx.get("tq_closes"),
                         brk_hist=ctx["brk_hist"], start=date.fromisoformat(cfg["start_date"]), ndx_closes=ctx.get("ndx_closes"))
         gstart = date.fromisoformat(cfg.get("gold_start") or cfg["start_date"])
-        krw = v2.plan_kr(ctx["pos"], ctx["fg"], ctx["today_kst"], gold={"start": gstart, "rsi": ctx["gold_rsi"], "price": ctx["prices"]["GOLD"]})
+        krw = v2.plan_kr(ctx["pos"], ctx["fg"], ctx["today_kst"], gold={"start": gstart, "ma": ctx["gold_ma"], "price": ctx["prices"]["GOLD"]})
         rb_days = {"USD": RB.last_trading_day(ctx["today_us"].year, "USD"), "KRW": RB.last_trading_day(ctx["today_kst"].year, "KRW")}
         return {"account": account, "price_source": price_src, "summary": v2.summary_lines(ctx["pos"], ctx["prices"], cfg["fx"]),
                 "us_close_orders": _orders_out(us, v2.SLEEVES, cur.get), "kr_close_orders": _orders_out(krw, v2.SLEEVES, cur.get),
@@ -200,7 +200,7 @@ def rule_plan(account: str = "한투 v2") -> dict:
         ctx = kr.gather(cfg, kr.fetch_trades())
         orders = kr.plan(ctx["pos"], ctx["fg"], ctx["fear"], ctx["cape"], ctx["prices"], ctx["today"], ctx["div_hist"],
                          date.fromisoformat(cfg["start_date"]), gold_start=date.fromisoformat(cfg.get("gold_start") or cfg["start_date"]),
-                         gold_rsi=ctx["gold_rsi"], ndx_closes=ctx.get("ndx_closes"), tq_closes=ctx.get("tq_kr"))
+                         gold_ma=ctx["gold_ma"], ndx_closes=ctx.get("ndx_closes"), tq_closes=ctx.get("tq_kr"))
         tot = sum(p.cash + p.qty * ctx["prices"][k] for k, p in ctx["pos"].items())
         return {"account": account, "price_source": price_src, "summary": [f"국내포트 평가 {tot:,.0f}원 (재원 {cfg['krw_capital']:,.0f}원)"],
                 "kr_close_orders": _orders_out(orders, kr.SLEEVES, lambda k: "KRW"), "windows": {"kr": WINDOWS["kr"]},

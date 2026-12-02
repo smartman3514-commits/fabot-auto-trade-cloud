@@ -106,7 +106,7 @@ def test_kr_plan_a_and_b():
     pos["TQ"].qty, pos["TQ"].cash = 3_000, 40_000_000
     prices = {s.key: 20_000 for s in K.SLEEVES}
     div = [(TODAY - timedelta(days=i), 15_000.0) for i in range(400, 0, -1)]
-    args = dict(gold_start=date(2026, 11, 10), gold_rsi=70, ndx_closes=None)
+    args = dict(gold_start=date(2026, 11, 10), gold_ma={"below": False, "ma": 1.0}, ndx_closes=None)
     o = [x for x in K.plan(pos, 78, {"target": .2, "S": 0.0, "rsi": 60, "hi1": 200.0, "tq_now": 100.0}, {"hot": False, "cape": 25, "line": 30},
                            prices, TODAY, div, date(2026, 10, 27), **args) if x.sleeve == "TQ"]
     assert o[0].side == "hold" and "A+B 의 A" in o[0].note

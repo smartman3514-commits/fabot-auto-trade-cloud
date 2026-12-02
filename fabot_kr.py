@@ -124,16 +124,16 @@ def gather(cfg: dict, trades: list[dict]) -> dict:
         tq_kr = None
     return {"pos": pos, "prices": prices, "fg": info["score"], "fear": fear, "cape": V.cape_block(), "ndx_closes": ndx, "tq_kr": tq_kr,
             "div_hist": V.fetch_daily_closes(DIV_YAHOO, "2y"), "today": today, "tqqq_close": tq[-1],
-            "gold_rsi": V.gold_rsi(prices["GOLD"], today)}
+            "gold_ma": V.gold_ma(prices["GOLD"], today)}
 
 
 def plan(pos: dict[str, Position], fg: float, fear: dict, cape: dict, prices: dict[str, float],
-         today: date, div_hist: list, start: date, gold_start: date | None = None, gold_rsi: float | None = None,
+         today: date, div_hist: list, start: date, gold_start: date | None = None, gold_ma: dict | None = None,
          ndx_closes: list | None = None, tq_closes: list | None = None) -> list[Order]:
     """fabot_v2.plan_us + plan_kr를 국내 ETF 칸에 그대로 옮긴 것 + 금 칸(fabot_v2.gold_plan)."""
     orders: list[Order] = []
     if "GOLD" in pos:
-        orders.append(V.gold_plan(pos["GOLD"], gold_start or start, today, gold_rsi, prices["GOLD"], money=won))
+        orders.append(V.gold_plan(pos["GOLD"], gold_start or start, today, gold_ma, prices["GOLD"], money=won))
     target = fear["target"]
     accel = fear.get("rsi") is not None and fear["rsi"] <= V.RSI_ACCEL_TH
     if accel:
@@ -306,7 +306,7 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
         print("최종 신호: 국내포트 국내장 마감 실행" + (" (dry-run)" if dry_run else ""))
         orders = plan(ctx["pos"], ctx["fg"], ctx["fear"], ctx["cape"], ctx["prices"], ctx["today"],
                       ctx["div_hist"], date.fromisoformat(cfg["start_date"]),
-                      gold_start=date.fromisoformat(cfg.get("gold_start") or cfg["start_date"]), gold_rsi=ctx["gold_rsi"], ndx_closes=ctx.get("ndx_closes"),
+                      gold_start=date.fromisoformat(cfg.get("gold_start") or cfg["start_date"]), gold_ma=ctx["gold_ma"], ndx_closes=ctx.get("ndx_closes"),
                       tq_closes=ctx.get("tq_kr"))
     if not any(o.side in ("buy", "sell") for o in orders):
         _say("오늘 살 것·팔 것 없음")

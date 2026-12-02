@@ -113,7 +113,7 @@ def test_kr_plan_uses_same_rule_on_sell_sleeve():
     fear = {"target": .9, "S": .8, "rsi": 40}
     div = [(TODAY - timedelta(days=i), 15_000.0) for i in range(400, 0, -1)]
     orders = K.plan(pos, 8, fear, {"hot": True, "cape": 38.0, "line": 30.0}, prices, TODAY, div, date(2026, 10, 27),
-                    gold_start=date(2026, 11, 10), gold_rsi=70, ndx_closes=ndx() + [(TODAY - timedelta(days=1), 90.0)])
+                    gold_start=date(2026, 11, 10), gold_ma={"below": False, "ma": 1.0}, ndx_closes=ndx() + [(TODAY - timedelta(days=1), 90.0)])
     tq_orders = [o for o in orders if o.sleeve == "TQ"]
     assert len(tq_orders) == 1 and tq_orders[0].side == "buy" and "공포 매수" in tq_orders[0].note
     assert any(o.sleeve == "QL" and o.side == "hold" and "CAPE" in o.note for o in orders)

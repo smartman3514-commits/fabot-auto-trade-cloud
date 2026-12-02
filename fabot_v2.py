@@ -103,9 +103,11 @@ LAD_RSI, LAD_UNIT, LAD_GAP, LAD_DEADLINE = 40, .10, 21, 252
 LAD_DOWN = [(.90, 1.5), (.85, 2.0), (.80, 2.5), (.75, 3.0), (.70, 3.5), (.65, 4.0), (.60, 4.5), (.55, 5.0), (.50, 5.5)]
 LAD_UP = [1 + .05 * k for k in range(2, 11)]           # +10%, +15%, … +50% → 1회분씩
 OVERSEAS_FEE_MARGIN = .011
-GOLD_YAHOO, GOLD_RSI_MAX, GOLD_SLOTS, GOLD_DEADLINE_DAYS = "411060.KS", 60, 6, 365
+GOLD_YAHOO, GOLD_MA_DAYS, GOLD_SLOTS, GOLD_DEADLINE_DAYS = "411060.KS", 60, 6, 365
 # 금 칸(2026-11-09 인선 · FA여정 엔진과 같은 규칙): 금 칸 시작일부터 한 달마다 금 칸의 1/6 씩 '살 차례'가 쌓이고,
-# 금 값(ACE KRX금현물 일봉) RSI(14) ≤ 60 인 날 쌓인 만큼 산다. 6번째 차례(5달 뒤)부터는 남은 돈 전부, 1년 지나면 RSI 와 상관없이 전부.
+# 금 값(ACE KRX금현물 일봉)이 60일 이평선 아래인 날 쌓인 만큼 산다. 6번째 차례(5달 뒤)부터는 남은 돈 전부, 1년 지나면 이평선과 상관없이 전부.
+# 2026-12-02 인선("60일 선으로 바꿔 줘요 — 모두"): 신호를 RSI(14) ≤ 60 → 60일 이평선 아래로. RSI ≤ 60 은 76%의 날 열려 날짜대로 사기와 같았고,
+# 60일 이평선 아래는 시작 275곳 3년 평균 +0.18%p·나은 시작 80%(앞·뒤 절반 모두). FA여정 엔진(strategy·market.GOLD_MA)과 같은 규칙.
 PEACE_LO, PEACE_HI, PEACE_FRAC, PEACE_GAP_DAYS = 0, 50, .10, 3   # 10-19 인선: 35~65 → 65 이하. 11-06 인선: 65 → 50 이하(FA 엔진 1998~: p5 연 14.84→14.86%, MDD 같음)
 
 
@@ -233,7 +235,7 @@ def absorb_into_gold(pos: dict[str, "Position"], currency: str, fixed: dict | No
         g.capital -= short; g.cash -= short
 
 
-def gold_plan(p: "Position", start: date, today: date, rsi: float | None, price: float, money=None) -> "Order":
+def gold_plan(p: "Position", start: date, today: date, ma: dict | None, price: float, money=None) -> "Order":
     """금 칸 할 일 하나(buy 또는 hold). p.capital 은 금 칸 재원, 산 돈은 p.buys 로 센다(금 칸은 팔지 않는다)."""
     money = money or (lambda v: f"{v:,.0f}원")
     months = (today.year - start.year) * 12 + today.month - start.month - (1 if today.day < start.day else 0)
@@ -243,23 +245,27 @@ def gold_plan(p: "Position", start: date, today: date, rsi: float | None, price:
         return Order("GOLD", "hold", 0, None, f"금 칸 다 삼(남은 돈 {money(p.cash)})")
     if (today - start).days >= GOLD_DEADLINE_DAYS:
         return Order("GOLD", "buy", p.cash, None, f"금 칸 시작({start}) 1년 지남 — 남은 돈 전부")
-    if rsi is None:
-        return Order("GOLD", "hold", 0, None, "금 RSI 를 못 구해 오늘은 쉼")
+    if ma is None:
+        return Order("GOLD", "hold", 0, None, "금 60일 이평선을 못 구해 오늘은 쉼")
     allow = p.cash if slots >= GOLD_SLOTS else min(p.cash, p.capital * slots / GOLD_SLOTS - spent)
     if allow < price:
         return Order("GOLD", "hold", 0, None, f"이번 차례({slots}/{GOLD_SLOTS}) 몫은 다 삼 — 다음 차례를 기다림")
-    if rsi > GOLD_RSI_MAX:
-        return Order("GOLD", "hold", 0, None, f"살 차례 {money(allow)} 쌓였지만 금 RSI {rsi:.0f} > {GOLD_RSI_MAX} — 내려오면 삼")
+    if not ma["below"]:
+        return Order("GOLD", "hold", 0, None, f"살 차례 {money(allow)} 쌓였지만 금 값 {money(price)} ≥ 60일 이평선 {money(ma['ma'])} — 내려오면 삼")
     what = "남은 돈 전부" if slots >= GOLD_SLOTS else f"{slots}/{GOLD_SLOTS} 차례까지 쌓인 몫"
-    return Order("GOLD", "buy", allow, None, f"금 RSI {rsi:.0f} ≤ {GOLD_RSI_MAX} — {what}")
+    return Order("GOLD", "buy", allow, None, f"금 값 {money(price)} < 60일 이평선 {money(ma['ma'])} — {what}")
 
 
-def gold_rsi(price_now: float, today: date) -> float | None:
-    """ACE KRX금현물 일봉(야후) + 지금 값으로 RSI(14). 못 구하면 None(그날은 금을 사지 않는다)."""
+def gold_ma(price_now: float, today: date) -> dict | None:
+    """ACE KRX금현물 일봉(야후) + 지금 값으로 60일 이평선. {"below": 지금 값 < 이평선, "ma": 이평선}. 못 구하면 None(그날은 금을 사지 않는다)."""
     try:
-        return rsi_wilder(closes_with_today(fetch_daily_closes(GOLD_YAHOO, "2y"), price_now, today))
+        vals = closes_with_today(fetch_daily_closes(GOLD_YAHOO, "1y"), price_now, today)[-GOLD_MA_DAYS:]
+        if len(vals) < 20:
+            raise ValueError(f"일봉이 {len(vals)}개뿐")
+        ma = float(np.mean(vals))
+        return {"below": price_now < ma, "ma": ma}
     except Exception as exc:   # 야후 일시 장애로 다른 칸 주문까지 멈추지 않게
-        print(f"[경고] 금 RSI 계산 실패: {exc}")
+        print(f"[경고] 금 60일 이평선 계산 실패: {exc}")
         return None
 
 
@@ -723,10 +729,10 @@ def plan_us(pos: dict[str, Position], fg_now: float, fear: dict, cape: dict,
 
 
 def plan_kr(pos: dict[str, Position], fg_now: float, today: date, gold: dict | None = None) -> list[Order]:
-    """gold = {"start": 금 칸 시작일, "rsi": 금 RSI, "price": ACE KRX금현물 지금 값} — 있으면 금 칸 할 일도 넣는다."""
+    """gold = {"start": 금 칸 시작일, "ma": 금 60일 이평선 신호, "price": ACE KRX금현물 지금 값} — 있으면 금 칸 할 일도 넣는다."""
     orders = []
     if gold and "GOLD" in pos:
-        orders.append(gold_plan(pos["GOLD"], gold["start"], today, gold["rsi"], gold["price"]))
+        orders.append(gold_plan(pos["GOLD"], gold["start"], today, gold["ma"], gold["price"]))
     for k in ("CC_DIV", "CC_NAS"):
         p = pos[k]
         if not (PEACE_LO <= fg_now <= PEACE_HI):
@@ -812,7 +818,7 @@ def gather(cfg: dict, trades: list[dict]) -> dict:
         ndx = None
     return {"pos": pos, "prices": prices, "fg": info["score"], "fear": fear, "cape": cape_block(), "ndx_closes": ndx, "tq_closes": tq_closes,
             "brk_hist": {k: fetch_daily_closes(v["yahoo"], "2y") for k, v in LADDER.items()}, "today_kst": today_kst, "today_us": today_us,
-            "gold_rsi": gold_rsi(prices["GOLD"], today_kst) if "GOLD" in prices else None}
+            "gold_ma": gold_ma(prices["GOLD"], today_kst) if "GOLD" in prices else None}
 
 
 def print_status(tag: str, cfg: dict, ctx: dict) -> None:
@@ -1217,7 +1223,7 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
     else:
         gstart = date.fromisoformat(cfg.get("gold_start") or cfg["start_date"])
         orders = plan_kr(ctx["pos"], ctx["fg"], ctx["today_kst"],
-                         gold={"start": gstart, "rsi": ctx["gold_rsi"], "price": ctx["prices"]["GOLD"]})
+                         gold={"start": gstart, "ma": ctx["gold_ma"], "price": ctx["prices"]["GOLD"]})
     if not any(o.side in ("buy", "sell") for o in orders):
         _say("오늘 살 것·팔 것 없음")
     kr_pending: list = []

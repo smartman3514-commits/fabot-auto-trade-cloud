@@ -79,6 +79,6 @@ def test_kr_plan_keeps_floor():
     fear = {"target": .2, "S": 0.0, "rsi": 60}
     div = [(TODAY - timedelta(days=i), 15_000.0) for i in range(400, 0, -1)]
     orders = K.plan(pos, 78, fear, {"hot": False, "cape": 25, "line": 30}, prices, TODAY, div, date(2026, 10, 27),
-                    gold_start=date(2026, 11, 10), gold_rsi=70, ndx_closes=None)
+                    gold_start=date(2026, 11, 10), gold_ma={"below": False, "ma": 1.0}, ndx_closes=None)
     tq_orders = [o for o in orders if o.sleeve == "TQ"]
     assert len(tq_orders) == 1 and tq_orders[0].side == "sell" and tq_orders[0].qty == 2_000   # 1,000주(20%) 남김
