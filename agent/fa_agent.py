@@ -31,6 +31,7 @@ from claude_agent_sdk import (
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fa_tools as T  # noqa: E402
 import tracing as TR  # noqa: E402
+import report_store as RS  # noqa: E402
 
 _WIN_CLI = Path.home() / ".local" / "bin" / "claude.exe"
 CLI_PATH = os.environ.get("CLAUDE_CLI_PATH") or (str(_WIN_CLI) if _WIN_CLI.exists() else None)
@@ -70,7 +71,14 @@ FA 오늘 할 일 (날짜)
 키움 국내포트: 국내장 마감 할 일
 이상: 없음 또는 목록(무엇이·왜·누가 볼 것)
 사람이 할 일: 대개 "없음 — 기다리기". 꼭 필요할 때만 구체적으로.
-마지막 답에는 보고서 본문만 담아요."""
+
+보고서 맨 끝에 화면(FA System 'AI 운영 점검' 카드)에 띄울 두 줄을 이 모양 그대로 덧붙여요. 이 두 줄은 텔레그램에는 안 가요.
+[화면용]
+요약: 오늘 운영 점검 결과를 한두 문장으로(무엇이 정상이고 무엇을 볼지)
+사람이 할 일: 보고서의 '사람이 할 일'과 같은 뜻으로 한 문장
+화면용 두 줄은 다른 사람도 보는 화면이라 매매 규칙은 블랙박스예요: 공포·탐욕 지수(F&G), CAPE, RSI, 이평선, 기준 숫자,
+'막기'·'곡선'·'구간' 같은 규칙 낱말과 사거나 쉰 이유를 쓰지 말아요. 계좌·장부·실행 시각·조회 실패 같은 운영 이야기만 써요.
+마지막 답에는 보고서 본문과 화면용 두 줄만 담아요."""
 
 
 def _ok(result) -> dict:
@@ -83,6 +91,7 @@ def _err(exc: Exception) -> dict:
 
 
 RUN: TR.Run | None = None   # 지금 실행의 Langfuse 트레이스(키가 없으면 아무것도 안 함)
+RESULTS: dict[str, list[dict]] = {}   # 12-07: 도구 결과를 모아 두었다가 코드가 점검 ✓/⚠ 를 정한다(report_store)
 
 
 async def _run(name: str, fn, *a):
@@ -92,9 +101,11 @@ async def _run(name: str, fn, *a):
         except Exception as exc:  # noqa: BLE001 — 도구 실패는 에이전트에게 그대로 알린다
             if RUN:
                 RUN.tool_result(obs, error=f"{type(exc).__name__}: {str(exc)[:300]}")
+            RESULTS.setdefault(name, []).append({"args": list(a), "error": f"{type(exc).__name__}"})
             return _err(exc)
         if RUN:
             RUN.tool_result(obs, result)
+        RESULTS.setdefault(name, []).append({"args": list(a), "result": result})
         return _ok(result)
 
 
@@ -134,7 +145,8 @@ async def t_gate(args):
 
 @tool("fa_notify", "보고서를 텔레그램으로 보냄. 사람이 --send 로 허락한 실행에서만 실제로 나가고, 아니면 미리 보기만 돌려줌.", {"text": str})
 async def t_notify(args):
-    return await _run("fa_notify", T.notify, args.get("text") or "")
+    text = (args.get("text") or "").partition(RS.SCREEN_MARK)[0]   # 화면용 두 줄은 텔레그램에 안 보냄
+    return await _run("fa_notify", T.notify, text)
 
 
 VERBOSE = True
@@ -155,6 +167,7 @@ async def run_agent(now: str | None = None, scenario: str | None = None, finish:
     """finish=False 면 트레이스를 열어 둔 채 돌려준다(평가가 채점 점수를 붙인 뒤 out['trace'].finish(...))."""
     global RUN
     report, usage, raw, calls = None, None, None, []
+    RESULTS.clear()
     prompt = f"지금은 {now or format(datetime.now(T.KST), '%Y-%m-%d %H:%M')} KST 예요. 오늘 할 일 보고서를 써 줘요."
     RUN = TR.Run(prompt, MODEL, scenario)
     try:
@@ -175,7 +188,9 @@ async def run_agent(now: str | None = None, scenario: str | None = None, finish:
         usage = {"error": f"{type(exc).__name__}: {str(exc)[:300]}", "is_error": True}
         RUN.finish(report, usage, raw, "fa_notify" in calls, calls)
         raise
-    out = {"report": report, "tool_calls": calls, "usage": usage, "notified": "fa_notify" in calls,
+    report, screen_summary, screen_todo = RS.split_screen(report)
+    out = {"report": report, "screen_summary": screen_summary, "screen_todo": screen_todo, "results": dict(RESULTS),
+           "tool_calls": calls, "usage": usage, "notified": "fa_notify" in calls,
            "trace_id": RUN.trace_id, "trace": RUN, "raw_usage": raw}
     if finish:
         RUN.finish(report, usage, raw, out["notified"], calls)
@@ -197,17 +212,37 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="FA 투자 에이전트 — 오늘 할 일")
     ap.add_argument("--send", action="store_true", help="보고서를 텔레그램으로도 보냄")
     ap.add_argument("--tools-only", action="store_true", help="언어 모델 없이 도구 결과만")
+    ap.add_argument("--save", action="store_true", help="점검 결과를 Supabase agent_reports 에 저장(FA System 카드)")
+    ap.add_argument("--skip-if-done", action="store_true", help="오늘 보고서가 이미 저장돼 있으면 돌지 않음(GitHub 예약 = 보험 실행)")
     a = ap.parse_args()
     have = T.load_env()
     print(f"FA 투자 에이전트 · 설정 {sum(have.values())}/{len(have)}개 있음 · 증권사 키 사용 {T.broker_keys()}")
     if a.tools_only:
         tools_only()
         return
+    now = datetime.now(T.KST)
+    env = {k: os.environ.get(k, "") for k in ("SUPABASE_URL", "SUPABASE_SERVICE_KEY")}
+    if a.skip_if_done and all(env.values()) and RS.done_today(env, now.date()):
+        print(f"오늘({now:%m-%d}) 보고서가 이미 있어서 건너뜀 — 정시 실행(cron-job.org)이 먼저 돌았어요")
+        return
     T.SEND_ALLOWED = a.send
     out = anyio.run(run_agent)
     print("\n" + "=" * 40 + "\n" + (out["report"] or "(보고서 없음)") + "\n" + "=" * 40)
     print(f"도구 {len(out['tool_calls'])}번: {', '.join(out['tool_calls'])}")
     print(f"사용량: {out['usage']}")
+    checks = RS.build_checks(out["results"], RS.fetch_beats(env, now) if all(env.values()) else None, now)
+    summary, todo = RS.screen_text(out["screen_summary"], out["screen_todo"], checks)
+    status = RS.overall(checks)
+    print(f"점검: {status} · " + " · ".join(f"{c['label']} {c['status']}" for c in checks))
+    print(f"화면 요약: {summary}")
+    if a.save:
+        u = out["usage"] or {}
+        ok, why = RS.save(env, {"run_date": now.date().isoformat(), "source": os.environ.get("FA_AGENT_TRIGGER") or "local",
+                                "status": status, "checks": checks, "summary": summary, "todo": todo, "report": out["report"],
+                                "notified": out["notified"], "tools": out["tool_calls"], "turns": u.get("turns"),
+                                "seconds": u.get("seconds"), "cost_usd": u.get("cost_usd"), "model": MODEL,
+                                "trace_id": out.get("trace_id")}) if all(env.values()) else (False, "Supabase 설정 없음")
+        print(f"보고서 저장: {why}" if ok else f"⚠️ 보고서 저장 실패: {why}")
     missing = {"fa_market_signal", "fa_rule_plan", "fa_order_gate"} - set(out["tool_calls"])
     if missing or not out["report"]:
         print(f"⚠️ 꼭 써야 할 도구를 안 썼거나 보고서가 없음: {sorted(missing)}")

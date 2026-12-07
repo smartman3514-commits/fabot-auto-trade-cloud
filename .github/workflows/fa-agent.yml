@@ -7,6 +7,10 @@
 name: FA agent (daily)
 
 on:
+  # 12-07: 정시 실행은 cron-job.org 가 repository_dispatch(fa-agent)로 평일 07:30 KST 에 깨운다(GitHub 예약은 몇 시간씩 밀리고 빠짐 —
+  # 12-04 는 12시간 늦었고 12-05 는 안 돌았음). 아래 schedule 은 보험: 오늘 보고서가 이미 있으면 바로 끝난다(--skip-if-done).
+  repository_dispatch:
+    types: [fa-agent]
   schedule:
     - cron: "30 22 * * 0-4"     # 평일 07:30 KST — 미국장 마감 주문(04:40~06:10) 뒤, 국내장 열기 전
   workflow_dispatch:
@@ -68,11 +72,14 @@ jobs:
           KIS_PAPER_STOCK: ${{ secrets.KIS_PAPER_STOCK }}
           KIWOOM_PAPER_APP_KEY: ${{ secrets.KIWOOM_PAPER_APP_KEY }}
           KIWOOM_PAPER_APP_SECRET: ${{ secrets.KIWOOM_PAPER_APP_SECRET }}
-          SEND: ${{ github.event_name == 'schedule' || inputs.send == true }}
+          SEND: ${{ github.event_name != 'workflow_dispatch' || inputs.send == true }}
+          FA_AGENT_TRIGGER: ${{ github.event_name == 'repository_dispatch' && 'cron-job' || github.event_name == 'schedule' && 'github-schedule' || 'manual' }}
         run: |
           set -o pipefail
           if [ "$SEND" = "true" ]; then FLAG=--send; else FLAG=; fi
-          python agent/fa_agent.py $FLAG | tee agent_out.txt
+          # 보고서는 늘 저장(FA System 'AI 운영 점검' 카드). GitHub 예약(보험)은 오늘 것이 이미 있으면 건너뜀.
+          if [ "${{ github.event_name }}" = "schedule" ]; then SKIP=--skip-if-done; else SKIP=; fi
+          python agent/fa_agent.py $FLAG --save $SKIP | tee agent_out.txt
 
       - name: 실행 요약에 보고서 남기기
         if: always()
@@ -81,6 +88,6 @@ jobs:
             echo "## FA 투자 에이전트 — 오늘 할 일"
             echo '```'
             sed -n '/^========================================$/,/^========================================$/p' agent_out.txt 2>/dev/null || true
-            grep -E "^(도구|사용량|⚠️)" agent_out.txt 2>/dev/null || true
+            grep -E "^(도구|사용량|점검|화면 요약|보고서 저장|오늘\(|⚠️)" agent_out.txt 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
