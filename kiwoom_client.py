@@ -27,6 +27,11 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+# 2026-12-15 인선(실전투자): 이 프로세스가 모의(demo)인지 실계좌(real)인지. 기본은 모의 — 실계좌는 fa_real.py 가
+# 자기 프로세스에서만 KIWOOM_MODE=real 로 켠다(모의 자동매매는 이 값을 건드리지 않아 그대로 모의).
+MODE = (os.environ.get("KIWOOM_MODE") or "demo").strip().lower()
+if MODE not in ("demo", "real"):
+    raise RuntimeError(f"KIWOOM_MODE 는 demo 또는 real 이어야 해요: {MODE!r}")
 REAL_BASE_URL = "https://api.kiwoom.com"
 DEMO_BASE_URL = "https://mockapi.kiwoom.com"
 
@@ -83,6 +88,8 @@ def _base_url(mode: str) -> str:
 
 
 def _cache_key(mode: str, market: str, cred: Credential | None) -> str:
+    if cred is None and mode == "real":
+        return "real:all"   # 실전은 국내·해외 키가 하나 — 토큰도 하나만 받는다(한 실행에서 두 번 발급하지 않게)
     return cred.cache_key if cred is not None else f"{mode}:{market}"
 
 

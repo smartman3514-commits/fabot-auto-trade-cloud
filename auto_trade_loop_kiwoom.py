@@ -51,6 +51,7 @@ import fill_price
 import today_signal
 import voice_briefing
 from cooldown import log_trade
+from kiwoom_client import MODE as KIWOOM_MODE
 from kiwoom_client import (
     abs_price,
     amend_domestic_order,
@@ -160,7 +161,7 @@ def _not_executed(note: str) -> dict:
 
 
 def _current_holding() -> dict | None:
-    data = get_domestic_holdings(mode="demo")
+    data = get_domestic_holdings(mode=KIWOOM_MODE)
     for h in data.get("acnt_evlt_remn_indv_tot", []):
         if h["stk_cd"].lstrip("A") == COVERED_CALL_STOCK_CODE:
             return {"qty": int(h["rmnd_qty"]), "avg_price": float(h["pur_pric"])}
@@ -234,7 +235,7 @@ class KiwoomChaseOrder:
         return self.total_qty - self.filled_qty
 
     def _remaining_from_unfilled(self) -> int | None:
-        data = get_domestic_unfilled_orders(stk_cd=self.stk_cd, mode="demo")
+        data = get_domestic_unfilled_orders(stk_cd=self.stk_cd, mode=KIWOOM_MODE)
         match = next((r for r in data.get("oso", []) if r["ord_no"] == self.order["ord_no"]), None)
         return int(match["oso_qty"]) if match else None  # None = 미체결 목록에 없음 = 전량 체결(혹은 취소/거부)
 
@@ -253,11 +254,11 @@ class KiwoomChaseOrder:
             if self.done:
                 return
 
-        book = get_domestic_orderbook(self.stk_cd, mode="demo")
+        book = get_domestic_orderbook(self.stk_cd, mode=KIWOOM_MODE)
         price = _sweep_price(book, self.side, self._remaining())
 
         if self.order is None:
-            result = place_domestic_order(self.stk_cd, self.side, self._remaining(), price=price, mode="demo")
+            result = place_domestic_order(self.stk_cd, self.side, self._remaining(), price=price, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(f"주문 실패: {result.get('return_msg')}")
             self.order = {"ord_no": result["ord_no"], "price": price}
@@ -269,7 +270,7 @@ class KiwoomChaseOrder:
 
         print(f"  가격 이동 감지 — 정정주문 ({self.order['price']}원 -> {price}원)")
         try:
-            result = amend_domestic_order(self.order["ord_no"], self.stk_cd, qty=self._remaining(), price=price, mode="demo")
+            result = amend_domestic_order(self.order["ord_no"], self.stk_cd, qty=self._remaining(), price=price, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(result.get("return_msg", "알 수 없는 오류"))
         except Exception as exc:  # noqa: BLE001
@@ -285,7 +286,7 @@ class KiwoomChaseOrder:
         if self.order is None:
             return
         try:
-            result = cancel_domestic_order(self.order["ord_no"], self.stk_cd, qty=0, mode="demo")
+            result = cancel_domestic_order(self.order["ord_no"], self.stk_cd, qty=0, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(result.get("return_msg", "알 수 없는 오류"))
             print(f"  남은 미체결 주문(주문번호 {self.order['ord_no']})을 취소했습니다.")
@@ -310,7 +311,7 @@ class KiwoomChaseOrder:
 
             time.sleep(self.poll_interval)
 
-            book = get_domestic_orderbook(self.stk_cd, mode="demo")
+            book = get_domestic_orderbook(self.stk_cd, mode=KIWOOM_MODE)
             tick_key = "sel_fpr_bid" if self.side == "buy" else "buy_fpr_bid"
             tick_price = int(abs_price(book.get(tick_key, "0") or "0"))
             stale = (
@@ -328,12 +329,12 @@ class KiwoomChaseOrder:
 
 def _overseas_usd_cash() -> float:
     """주문가능 달러. d0_usd_fx_entr = 당일 결제기준 외화예수금(2026-09-18 실측으로 확인)."""
-    data = get_overseas_cash_balance(mode="demo")
+    data = get_overseas_cash_balance(mode=KIWOOM_MODE)
     return float(data.get("d0_usd_fx_entr", "0") or "0")
 
 
 def _overseas_holding(ticker: str, exchange: str) -> dict | None:
-    data = get_overseas_balance(stk_cd=ticker, stex_tp=exchange, mode="demo")
+    data = get_overseas_balance(stk_cd=ticker, stex_tp=exchange, mode=KIWOOM_MODE)
     for h in data.get("result_list", []):
         if h.get("stk_cd") == ticker:
             return {"qty": int(h["poss_qty"]), "avg_price": float(h["frgn_stk_book_uv"])}
@@ -417,7 +418,7 @@ class KiwoomOverseasChaseOrder:
         신호가 자주 오지 않는데 '체결 수량을 세는 방법'이 틀렸다는 이유로 매수를
         통째로 놓치는 것이 훨씬 큰 손해이기 때문이다(2026-09-18 사용자 지적)."""
         try:
-            data = get_overseas_unfilled_orders(stk_cd=self.ticker, stex_tp=self.exchange, mode="demo")
+            data = get_overseas_unfilled_orders(stk_cd=self.ticker, stex_tp=self.exchange, mode=KIWOOM_MODE)
         except Exception as exc:
             print(f"  경고: 미체결 조회 API 실패({exc}) — 보유수량 변화로 대신 셉니다.")
             return self._UNKNOWN
@@ -463,12 +464,12 @@ class KiwoomOverseasChaseOrder:
             if self.done:
                 return
 
-        book = get_overseas_orderbook(self.ticker, exchange=self.exchange, mode="demo")
+        book = get_overseas_orderbook(self.ticker, exchange=self.exchange, mode=KIWOOM_MODE)
         price = round(_overseas_sweep_price(book, self.side, self._remaining()), 2)
 
         if self.order is None:
             result = place_overseas_order(self.ticker, self.side, self._remaining(),
-                                          price=price, exchange=self.exchange, mode="demo")
+                                          price=price, exchange=self.exchange, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(f"주문 실패: {result.get('return_msg')}")
             self.order = {"ord_no": result["ord_no"], "price": price}
@@ -481,7 +482,7 @@ class KiwoomOverseasChaseOrder:
         print(f"  가격 이동 감지 — 정정주문 (${self.order['price']} -> ${price})")
         try:
             result = amend_overseas_order(self.order["ord_no"], self.ticker, price=price,
-                                          exchange=self.exchange, mode="demo")
+                                          exchange=self.exchange, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(result.get("return_msg", "알 수 없는 오류"))
         except Exception as exc:  # noqa: BLE001
@@ -498,7 +499,7 @@ class KiwoomOverseasChaseOrder:
             return
         try:
             result = cancel_overseas_order(self.order["ord_no"], self.ticker,
-                                           exchange=self.exchange, mode="demo")
+                                           exchange=self.exchange, mode=KIWOOM_MODE)
             if result.get("return_code") != 0:
                 raise RuntimeError(result.get("return_msg", "알 수 없는 오류"))
             print(f"  남은 미체결 주문(주문번호 {self.order['ord_no']})을 취소했습니다.")
@@ -523,7 +524,7 @@ class KiwoomOverseasChaseOrder:
 
             time.sleep(self.poll_interval)
 
-            book = get_overseas_orderbook(self.ticker, exchange=self.exchange, mode="demo")
+            book = get_overseas_orderbook(self.ticker, exchange=self.exchange, mode=KIWOOM_MODE)
             tick_key = "sel_1bid" if self.side == "buy" else "buy_1bid"
             tick_price = abs(float(book.get(tick_key, "0") or "0"))
             stale = (
@@ -552,7 +553,7 @@ def _tqqq_preflight(today_info: dict, ignore_window: bool = False) -> tuple[floa
         print(f"지금은 {msg} — 건너뜁니다.")
         return _not_executed(f"{msg}이라 실행하지 않았습니다")
 
-    book = get_overseas_orderbook(TQQQ_TICKER, mode="demo")
+    book = get_overseas_orderbook(TQQQ_TICKER, mode=KIWOOM_MODE)
     ref_price = abs(float(book.get("sel_1bid", "0") or "0"))
     if ref_price <= 0:
         print("호가가 전부 0입니다 — 미국 정규장 시간(22:30~05:00 KST)이 아니라서 실행할 수 없습니다.")
@@ -674,10 +675,10 @@ def execute_covered_call_buy(today_info: dict, dry_run: bool) -> dict:
         print(f"지금은 {now_kst} KST — 국내장 종가 실행 창({sh:02d}:{sm:02d}~{eh:02d}:{em:02d})이 아니라 건너뜁니다.")
         return _not_executed(f"실행 창({sh:02d}:{sm:02d}~{eh:02d}:{em:02d} KST) 밖이라 실행하지 않았습니다 (현재 {now_kst})")
 
-    cash_data = get_domestic_cash_balance(mode="demo")
+    cash_data = get_domestic_cash_balance(mode=KIWOOM_MODE)
     cash = int(cash_data["ord_alow_amt"])
 
-    book = get_domestic_orderbook(COVERED_CALL_STOCK_CODE, mode="demo")
+    book = get_domestic_orderbook(COVERED_CALL_STOCK_CODE, mode=KIWOOM_MODE)
     # 2026-10-13 수정: 키움 호가는 전일 대비 하락이면 "-17500"처럼 부호가 붙어 온다. 부호를 떼지 않아
     # 하락일마다 "호가 0"으로 잘못 판단해 커버드콜 매수가 빠졌다(10-06·10-12·10-13 확인).
     ref_price = int(abs_price(book.get("sel_fpr_bid", "0") or "0"))

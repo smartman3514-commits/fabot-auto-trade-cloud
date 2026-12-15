@@ -193,7 +193,7 @@ def orders_for_today(key: str, account: str, currency: str, today: date, cfg: di
     d = plan_dir or PLAN_DIR
     if (d / f"{key}_{today.year}.json").exists():
         return None        # 그해 계획이 이미 있는데 오늘 묶음이 없거나 승인 전 — 새로 덮어쓰지 않는다(장부가 꼬이지 않게)
-    if key == "kr":
+    if key.startswith("kr"):   # "kr" 모의 · "kr_real" 실전(국내 ETF만)
         steps, _ = plan_kr(pos, prices)
         groups = {"KRW": {"date": today.isoformat(), "steps": steps}}
     else:

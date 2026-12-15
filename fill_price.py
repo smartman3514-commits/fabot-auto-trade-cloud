@@ -65,7 +65,7 @@ def kis_overseas(pdno: str, excg: str, order_nos: list) -> float | None:
 def kiwoom_domestic(stk_cd: str, order_nos: list) -> float | None:
     import kiwoom_client as K
     want = {_norm(n) for n in order_nos}
-    d = K._post_readonly("demo", "domestic", "kt00007", "/api/dostk/acnt", {
+    d = K._post_readonly(K.MODE, "domestic", "kt00007", "/api/dostk/acnt", {
         "ord_dt": datetime.now(KST).strftime("%Y%m%d"), "qry_tp": "1", "stk_bond_tp": "1", "sell_tp": "0",
         "stk_cd": stk_cd, "fr_ord_no": "", "dmst_stex_tp": "%"})
     rows = [(float(x["cntr_qty"]), float(x["cntr_uv"])) for x in d.get("acnt_ord_cntr_prps_dtl", [])

@@ -120,25 +120,36 @@ jobs:
           # 키움은 모의 키가 국내용/해외용으로 완전히 분리돼 있다 — TQQQ 실행에 필요(2026-09-18)
           KIWOOM_PAPER_OVERSEAS_APP_KEY: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_KEY }}
           KIWOOM_PAPER_OVERSEAS_APP_SECRET: ${{ secrets.KIWOOM_PAPER_OVERSEAS_APP_SECRET }}
-          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}   # 12-02: CAPE 세 번째 보험(FA여정 엔진 CAPE)
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}   # 12-02: CAPE 세 번째 보험(FA여정 엔진 CAPE) · 12-15 실전 연결 읽기
+          # 2026-12-15 인선(실전투자): 키움 실전 전용 계좌 열쇠 — 인선이 직접 넣는다. 없으면 fa_real.py 가 조용히 건너뜀
+          KIWOOM_APP_KEY: ${{ secrets.KIWOOM_APP_KEY }}
+          KIWOOM_APP_SECRET: ${{ secrets.KIWOOM_APP_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
+          REAL_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '' || '--live' }}
         run: |
           VOICE_BRIEFING_TAG=kis python -u auto_trade_loop.py --realtime $DRY_RUN_FLAG > kis_result.txt 2>&1 &
           kis_pid=$!
           VOICE_BRIEFING_TAG=kiwoom python -u auto_trade_loop_kiwoom.py --realtime $DRY_RUN_FLAG > kiwoom_result.txt 2>&1 &
           kiwoom_pid=$!
-          kis_rc=0; kiwoom_rc=0
+          # 12-15: FA 실전(키움 실계좌) — 모의와 다른 열쇠·토큰·결과 파일. 승인(real_config.json) 전엔 미리보기만
+          VOICE_BRIEFING_TAG=real python -u fa_real.py $REAL_FLAG > real_result.txt 2>&1 &
+          real_pid=$!
+          kis_rc=0; kiwoom_rc=0; real_rc=0
           wait $kis_pid || kis_rc=$?
           wait $kiwoom_pid || kiwoom_rc=$?
+          wait $real_pid || real_rc=$?
           echo "===== 한국투자 (exit $kis_rc) ====="; cat kis_result.txt
           echo "===== 키움 (exit $kiwoom_rc) ====="; cat kiwoom_result.txt
+          echo "===== FA 실전 키움 (exit $real_rc) ====="; cat real_result.txt
           # 2026-11-02: 10-27 한투 v2가 "v2 오류로 중단"(486290 정정 실패·장종료)으로 죽었는데 이 단계가
           # 종료 코드를 찍기만 해서 실행 결과는 success였다. 오류로 끝났거나 주문이 체결되지 않았으면
           # 실패로 끝내 Actions에서 빨간불로 보이게 한다. 뒤 단계(알림·기록)는 모두 if: always() 라 그대로 돈다.
           echo "$kis_rc" > kis_rc.txt; echo "$kiwoom_rc" > kiwoom_rc.txt
-          if [ "$kis_rc" != 0 ] || [ "$kiwoom_rc" != 0 ] \
-             || grep -qs "체결되지 않음\|오류로 중단" kis_result.txt kiwoom_result.txt; then
-            echo "::error::주문 실패 — 한국투자 exit $kis_rc, 키움 exit $kiwoom_rc (위 로그의 '체결되지 않음'·'오류로 중단' 줄 확인)"
+          if [ "$kis_rc" != 0 ] || [ "$kiwoom_rc" != 0 ] || [ "$real_rc" != 0 ] \
+             || grep -qs "체결되지 않음\|오류로 중단" kis_result.txt kiwoom_result.txt real_result.txt; then
+            echo "::error::주문 실패 — 한국투자 exit $kis_rc, 키움 exit $kiwoom_rc, 실전 exit $real_rc (위 로그의 '체결되지 않음'·'오류로 중단' 줄 확인)"
             exit 1
           fi
 
