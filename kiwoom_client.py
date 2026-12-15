@@ -322,6 +322,13 @@ def get_domestic_filled_orders(
     return _post_readonly(mode, "domestic", "ka10076", "/api/dostk/acnt", body, cred=cred)
 
 
+def get_account_no(mode: str = "demo") -> str | None:
+    """계좌번호조회(ka00001) — 이 열쇠(App Key)가 연결된 계좌. 2026-12-15 FA 실전: 화면엔 끝 4자리만 보낸다."""
+    d = _post_readonly(mode, "domestic", "ka00001", "/api/dostk/acnt", {})
+    no = str(d.get("acctNo") or d.get("acct_no") or "").strip()
+    return no or None
+
+
 def get_domestic_cash_balance(mode: str = "demo", cred: Credential | None = None) -> dict:
     """예수금상세현황요청(kt00001)."""
     return _post_readonly(mode, "domestic", "kt00001", "/api/dostk/acnt", {"qry_tp": "2"}, cred=cred)
