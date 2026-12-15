@@ -83,8 +83,24 @@ def _credentials(mode: str, market: str, cred: Credential | None = None) -> tupl
     return key, secret
 
 
+def _relay() -> tuple[str, str] | None:
+    """2026-12-15: 키움 실전은 등록한 IP 만 받는다(8050). GitHub Actions 는 IP 가 바뀌므로 실전 요청만
+    FA 중계(kiwoom-relay, Cloud NAT 고정 IP)를 거친다. 둘 다 있어야 켜진다. 모의는 늘 직접."""
+    url = (os.environ.get("KIWOOM_RELAY_URL") or "").strip().rstrip("/")
+    key = (os.environ.get("KIWOOM_RELAY_KEY") or "").strip()
+    return (url, key) if url and key else None
+
+
 def _base_url(mode: str) -> str:
-    return REAL_BASE_URL if mode == "real" else DEMO_BASE_URL
+    if mode == "real":
+        r = _relay()
+        return r[0] if r else REAL_BASE_URL
+    return DEMO_BASE_URL
+
+
+def _relay_header(mode: str) -> dict:
+    r = _relay() if mode == "real" else None
+    return {"x-relay-key": r[1]} if r else {}
 
 
 def _cache_key(mode: str, market: str, cred: Credential | None) -> str:
@@ -135,7 +151,7 @@ def _issue_token(mode: str, market: str, cred: Credential | None = None) -> str:
     _throttle()
     response = requests.post(
         f"{_base_url(mode)}/oauth2/token",
-        headers={"content-type": "application/json;charset=UTF-8"},
+        headers={"content-type": "application/json;charset=UTF-8", **_relay_header(mode)},
         data=json.dumps({
             "grant_type": "client_credentials",
             "appkey": app_key,
@@ -160,6 +176,7 @@ def _headers(mode: str, market: str, api_id: str, cred: Credential | None = None
         "api-id": api_id,
         "cont-yn": "N",
         "next-key": "",
+        **_relay_header(mode),
     }
 
 
