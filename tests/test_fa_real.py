@@ -1,0 +1,65 @@
+"""2026-12-15 인선(실전투자): FA 투자 여정 구성 → 키움 실계좌 장부. 넣는 날·칸 비중·계좌 돈 확인·미리보기."""
+import json
+import os
+import sys
+from datetime import date
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import fa_real  # noqa: E402
+import live_book  # noqa: E402
+
+P5 = {"TQQQ": 0.26, "QLD": 0.26, "QQQM": 0.0557, "SCHD": 0.0557, "CC": 0.0186, "CASH": 0, "GOLD": 0.35}
+P1 = {"TQQQ": 0, "QLD": 0, "QQQM": 0.15, "SCHD": 0.1875, "CC": 0.15, "CASH": 0.2625, "GOLD": 0.25}
+
+
+def test_deposit_days_first_open_day_each_month():
+    days = live_book.deposit_days(date(2026, 12, 15), date(2027, 3, 10))
+    assert days == [date(2026, 12, 15), date(2027, 1, 4), date(2027, 2, 1), date(2027, 3, 2)]   # 1/1 휴일·주말 건너뜀, 3/1 휴일
+    assert live_book.deposit_days(date(2026, 12, 15), date(2026, 12, 14)) == []
+    dep = live_book.deposits({"start_date": "2026-12-15", "lump": 0, "monthly": 1e6}, date(2027, 1, 4))
+    assert dep == [(date(2026, 12, 15), 1e6), (date(2027, 1, 4), 1e6)]
+    assert live_book.deposits({"start_date": "2026-12-15", "lump": 5e6, "monthly": 1e6}, date(2026, 12, 20))[0][1] == 6e6
+
+
+def test_split_weights_defense_and_universe():
+    w = live_book.split_weights(P5, "half", "us")
+    assert abs(sum(w.values()) - 1) < 1e-9 and abs(w["SCHD"] - w["BRK"]) < 1e-12 and w["CC_DIV"] == w["CC_NAS"]
+    assert live_book.split_weights(P5, "schd", "us")["BRK"] == 0
+    k = live_book.split_weights(P1, "brk", "kr")
+    assert set(k) == {"TQ", "QL", "QQ", "DIV", "CCD", "CCN", "GOLD", "CASH"} and abs(k["CASH"] - 0.2625) < 1e-9
+
+
+def test_fund_splits_each_deposit_and_converts_dollar_sleeves():
+    class S:
+        def __init__(self, key, w, cur):
+            self.key, self.weight, self.currency = key, w, cur
+
+    class Pos:
+        def __init__(self, s):
+            self.sleeve, self.cash, self.capital = s, 0.0, 0.0
+    pos = {k: Pos(S(k, w, c)) for k, w, c in (("TQQQ", .5, "USD"), ("GOLD", .3, "KRW"), ("CASH", .2, "KRW"))}
+    put = live_book.fund(pos, {"start_date": "2026-12-15", "monthly": 1e6}, date(2027, 1, 4), lambda d: 1400.0 if d.year == 2026 else 1500.0)
+    assert put == 2e6
+    assert abs(pos["TQQQ"].cash - (5e5 / 1400 + 5e5 / 1500)) < 1e-9 and pos["GOLD"].cash == 6e5 and pos["CASH"].cash == 4e5
+
+
+def test_build_config_keeps_books_apart():
+    base = json.load(open(os.path.join(os.path.dirname(fa_real.__file__), "real_config.json"), encoding="utf-8"))
+    assert base["approval"]["required"] is True and base["approval"]["approved"] is False   # 실전은 승인 전엔 미리보기
+    link = {"profile": "p5", "defense": "half", "weights": P5, "lump": 0, "monthly": 1e6, "universe": "kr", "start_date": "2026-12-16"}
+    c = fa_real.build_config(base, link)
+    assert c["account"] == "키움 실전 국내" and c["book"] == "kr_real" and c["broker"] == "kiwoom"
+    assert fa_real.build_config(base, {**link, "universe": "us"})["book"] == "v2_real"
+
+
+def test_summary_uses_product_names_and_marks_preview():
+    out = "x\n-> 실전 QQQ 매수 1주 @ 약 $250.00 (dry-run, 주문 안 냄) — 투자 비중 0% → 목표 40%\n-> v2 다른 계좌\n"
+    t = fa_real.summary(out, "실전", {"QQQ": "QQQM"}, preview=True)
+    assert "미리보기" in t and "• QQQM 매수 1주" in t and "다른 계좌" not in t
+    assert fa_real.summary("아무것도 없음", "실전", {}, False) is None
+
+
+def test_no_key_skips_quietly(monkeypatch, capsys):
+    monkeypatch.delenv("KIWOOM_APP_KEY", raising=False)
+    assert fa_real.main([]) == 0
+    assert "열쇠" in capsys.readouterr().out

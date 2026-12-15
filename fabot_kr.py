@@ -21,19 +21,33 @@ trades 표의 account='키움 국내포트' 기록만으로 매번 다시 계산
 from __future__ import annotations
 
 import json
+import os
 import math
 from datetime import date, datetime
 from pathlib import Path
 
 import requests
+from kiwoom_client import MODE as KIWOOM_MODE
 
 import cooldown
 import crisis_plan
 import fabot_v2 as V
 from fabot_v2 import KST, Order, Position, Sleeve
 
-ACCOUNT = "키움 국내포트"
-CONFIG_PATH = Path(__file__).resolve().parent / "kr_config.json"
+# 2026-12-15 인선(실전투자): fa_real.py 가 실전 설정 파일로 바꿔 끼운다(모의는 그대로 kr_config.json)
+CONFIG_PATH = Path(os.environ.get("FA_KR_CONFIG") or Path(__file__).resolve().parent / "kr_config.json")
+
+
+def _cfg_value(key: str, default):
+    try:
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get(key) or default
+    except (OSError, ValueError):
+        return default
+
+
+ACCOUNT = _cfg_value("account", "키움 국내포트")
+RB_KEY = _cfg_value("book", "kr")
+LABEL = _cfg_value("label", "국내포트")
 LEV = "TIGER 미국나스닥100레버리지(합성)(418660)"
 # 2026-11-09 인선: FA여정 공격형 v1 비중 그대로 + 금 칸(ACE KRX금현물, 규칙은 fabot_v2.gold_plan).
 # 바꾸기 전: TQ .15 · QL .15 · QQ .30 · DIV .30 · CCD .05 · CCN .05. 시작일부터 11-09 까지 산 것은 커버드콜뿐이었다.
@@ -46,6 +60,13 @@ SLEEVES = [
     Sleeve("CCN", "486290", "KRX", "TIGER 미국나스닥100타겟데일리커버드콜(486290)", .0093, "KRW", "peace"),
     Sleeve("GOLD", "411060", "KRX", "ACE KRX금현물(411060)", .35, "KRW", "gold"),
 ]
+# 2026-12-15 실전(국내 상장 ETF만): FA 투자 여정 구성 비중으로 칸을 다시 짠다(+ 현금 칸). 모의(kr_config.json)엔 없음
+LIVE_WEIGHTS = _cfg_value("weights", None)
+if LIVE_WEIGHTS:
+    import live_book
+    _W = live_book.split_weights(LIVE_WEIGHTS, _cfg_value("defense", "half"), "kr")
+    SLEEVES = [Sleeve(s.key, s.code, s.exchange, s.ledger, _W.get(s.key, 0.0), s.currency, s.rule) for s in SLEEVES]
+    SLEEVES.append(Sleeve("CASH", "", "KRX", "현금", _W["CASH"], "KRW", "cash"))
 DIV_YAHOO, DIV_NAME = "458730.KS", "TIGER 미국배당다우존스"
 won = lambda v: f"{v:,.0f}원"
 
@@ -75,9 +96,14 @@ def fetch_trades() -> list[dict]:
     return r.json()
 
 
-def build_ledger(cfg: dict, trades: list[dict]) -> dict[str, Position]:
-    cap = float(cfg["krw_capital"])
-    pos = {s.key: Position(s, cap * s.weight, cash=cap * s.weight) for s in SLEEVES}
+def build_ledger(cfg: dict, trades: list[dict], today: date | None = None) -> dict[str, Position]:
+    if cfg.get("weights"):   # 2026-12-15 실전: 넣은 돈(처음 + 매달)을 넣는 날마다 칸 비중대로(모두 원화)
+        import live_book
+        pos = {s.key: Position(s, 0.0, cash=0.0) for s in SLEEVES}
+        live_book.fund(pos, cfg, today or datetime.now(KST).date(), lambda d: 1.0)
+    else:
+        cap = float(cfg["krw_capital"])
+        pos = {s.key: Position(s, cap * s.weight, cash=cap * s.weight) for s in SLEEVES}
     by_ledger = {s.ledger: s.key for s in SLEEVES}
     for t in trades:
         k = by_ledger.get(t["ticker"])
@@ -93,20 +119,20 @@ def build_ledger(cfg: dict, trades: list[dict]) -> dict[str, Position]:
                 p.greed_sells.append((d, px))
     V.absorb_into_gold(pos, "KRW", cfg.get("absorb_into_gold"))
     import rebalance
-    rebalance.apply_moves(pos, "kr")          # 연말 비중 맞추기(인선 승인)로 칸 사이에 옮긴 현금
+    rebalance.apply_moves(pos, RB_KEY)          # 연말 비중 맞추기(인선 승인)로 칸 사이에 옮긴 현금
     return pos
 
 
 def kiwoom_price(code: str) -> float:
     import kiwoom_client as K
-    return K.abs_price(K.get_domestic_quote(code, mode="demo")["cur_prc"])
+    return K.abs_price(K.get_domestic_quote(code, mode=KIWOOM_MODE)["cur_prc"])
 
 
 def gather(cfg: dict, trades: list[dict]) -> dict:
     import today_signal
     today = datetime.now(KST).date()
     pos = build_ledger(cfg, trades)
-    prices = {s.key: kiwoom_price(s.code) for s in SLEEVES}
+    prices = {s.key: (1.0 if s.rule == "cash" else kiwoom_price(s.code)) for s in SLEEVES}
     info = today_signal.get_cnn_score()
     hist = crisis_plan.fetch_cnn_history()
     tq = V.fetch_daily_closes("TQQQ")          # 국내 마감 때 미국장은 닫혀 있다 → 지난밤 종가 기준
@@ -207,12 +233,12 @@ def print_status(cfg: dict, ctx: dict) -> None:
 # ── 주문 (키움 국내) ────────────────────────────────────────────────────────
 
 def _say(msg: str) -> None:
-    print(f"-> 국내포트 {msg}")   # 텔레그램 요약이 "-> " 줄을 집어 간다
+    print(f"-> {LABEL} {msg}")   # 텔레그램 요약이 "-> " 줄을 집어 간다
 
 
 def _holding_qty(code: str) -> int:
     import kiwoom_client as K
-    for h in K.get_domestic_holdings(mode="demo").get("acnt_evlt_remn_indv_tot", []):
+    for h in K.get_domestic_holdings(mode=KIWOOM_MODE).get("acnt_evlt_remn_indv_tot", []):
         if h["stk_cd"].lstrip("A") == code:
             return int(h["rmnd_qty"])
     return 0
@@ -229,7 +255,7 @@ def _execute(group: list[tuple[Sleeve, Order]], side: str, fg: float, dry_run: b
     code = group[0][0].code
     name = group[0][0].ledger
     book_key = "sel_fpr_bid" if side == "buy" else "buy_fpr_bid"
-    ref = int(K.abs_price(K.get_domestic_orderbook(code, mode="demo").get(book_key, "0") or "0"))
+    ref = int(K.abs_price(K.get_domestic_orderbook(code, mode=KIWOOM_MODE).get(book_key, "0") or "0"))
     if ref <= 0:
         _say(f"{name} {'매수' if side == 'buy' else '매도'} 못 함 — 호가 0(국내 정규장 아님)")
         return None
@@ -254,9 +280,9 @@ def _execute(group: list[tuple[Sleeve, Order]], side: str, fg: float, dry_run: b
             print(f"  호가 추격 중단: {exc}")
     if ch.filled_qty < total:
         rest = total - ch.filled_qty
-        now_ref = int(K.abs_price(K.get_domestic_orderbook(code, mode="demo").get(book_key, "0") or "0"))
+        now_ref = int(K.abs_price(K.get_domestic_orderbook(code, mode=KIWOOM_MODE).get(book_key, "0") or "0"))
         px = V.kr_auction_price(max(ref, now_ref) if side == "buy" else min(ref, now_ref or ref), side)
-        r = K.place_domestic_order(code, side, rest, price=px, mode="demo")
+        r = K.place_domestic_order(code, side, rest, price=px, mode=KIWOOM_MODE)
         if r.get("return_code") == 0:
             ch.__dict__.setdefault("order_nos", []).append(r["ord_no"])
             print(f"  넉넉한 지정가 주문: {side} {rest}주 @ {px:,}원 (1% {'위' if side == 'buy' else '아래'}, 주문번호 {r['ord_no']})")
@@ -285,7 +311,12 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
     """auto_trade_loop_kiwoom.py가 시작일부터 부른다. 국내장 마감 창에서만 계산하고 주문한다."""
     from auto_trade_loop_kiwoom import _within_domestic_close_window
     cfg = load_config()
-    print(f"=== [{ACCOUNT}] v2 규칙 · 국내 ETF (시작 {cfg['start_date']}, 재원 {cfg['krw_capital']:,.0f}원) ===")
+    if cfg.get("weights"):
+        import live_book
+        put = sum(a for _, a in live_book.deposits(cfg, datetime.now(KST).date()))
+        print(f"=== [{ACCOUNT}] v2 규칙 · 국내 ETF (시작 {cfg['start_date']}, 넣은 돈 {put:,.0f}원 · 계좌 {'실전' if KIWOOM_MODE == 'real' else '모의'}) ===")
+    else:
+        print(f"=== [{ACCOUNT}] v2 규칙 · 국내 ETF (시작 {cfg['start_date']}, 재원 {cfg['krw_capital']:,.0f}원) ===")
     if not (force_market == "kr" or _within_domestic_close_window()):
         print("최종 신호: 국내포트는 국내장 마감 창(15:05~15:35 KST)에서만 실행 — 건너뜁니다")
         return
@@ -293,9 +324,10 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
     print_status(cfg, ctx)
     import rebalance as RB
     if RB.blocked(cfg):   # 2026-11-10: 실제 돈 계좌인데 한 번 승인 전 — 주문을 하나도 내지 않는다
-        _say("승인 전 — 한 번 승인(approval.approved)이 있어야 주문해요. 오늘은 주문 안 함")
-        return
-    rb = RB.orders_for_today("kr", ACCOUNT, "KRW", ctx["today"], cfg, ctx["pos"], ctx["prices"])
+        # 2026-12-15 인선(실전투자): 승인 전에는 '오늘 이렇게 주문했을 것'만 계산해 보여 준다(주문은 안 냄)
+        _say("승인 전 — 미리보기만(주문 안 냄). 한 번 승인(approval.approved)하면 그다음 실행부터 주문해요")
+        dry_run = True
+    rb = RB.orders_for_today(RB_KEY, ACCOUNT, "KRW", ctx["today"], cfg, ctx["pos"], ctx["prices"])
     if rb is not None:   # 2026-11-10: 인선이 승인한 연말 비중 맞추기 날 — 계획의 수량만 내고 다른 주문은 쉰다
         print("최종 신호: 국내포트 연말 비중 맞추기 실행(오늘은 다른 주문 쉼)" + (" (dry-run)" if dry_run else ""))
         orders = [Order(s_["sleeve"], s_["action"], s_["amount"] if s_["action"] == "buy" else 0, s_["qty"],
@@ -310,6 +342,8 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
                       tq_closes=ctx.get("tq_kr"))
     if not any(o.side in ("buy", "sell") for o in orders):
         _say("오늘 살 것·팔 것 없음")
+    if KIWOOM_MODE == "real":   # 2026-12-15 실전: 계좌에 실제로 있는 돈을 넘게 사지 않는다
+        orders = V.real_cash_guard(orders, 1.0, sleeves=SLEEVES, say=_say)
     for o in orders:
         if o.side == "hold":
             _say(f"{o.sleeve} 대기 — {o.note}")
