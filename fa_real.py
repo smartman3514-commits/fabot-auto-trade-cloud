@@ -28,6 +28,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import re
+
 import requests
 
 HERE = Path(__file__).resolve().parent
@@ -37,13 +39,36 @@ KST = timezone(timedelta(hours=9))
 UNI_NAME = {"us": "미국 ETF + 원화 칸", "kr": "국내 상장 ETF만"}
 
 
+_SECRET_ENVS = ("KIWOOM_APP_KEY", "KIWOOM_APP_SECRET", "FA_INTERNAL_KEY", "TELEGRAM_BOT_TOKEN", "SUPABASE_SERVICE_KEY")
+
+
+def why(exc: BaseException, limit: int = 200) -> str:
+    """오류 종류 + 증권사가 돌려준 문구(return_code·return_msg 등). 열쇠·토큰 값은 지운다(12-15 실전 첫 연결 원인 확인용)."""
+    msg = str(exc)
+    for name in _SECRET_ENVS:
+        v = (os.environ.get(name) or "").strip()
+        if len(v) >= 6:
+            msg = msg.replace(v, "***")
+    msg = re.sub(r"(?i)(['\"]?(?:token|appkey|secretkey|authorization)['\"]?\s*[:=]\s*)['\"]?[^'\",}\s]+", r"\1***", msg)
+    msg = re.sub(r"[A-Za-z0-9_\-]{32,}", "***", msg)   # 혹시 남은 긴 열쇠 모양 문자열
+    msg = " ".join(msg.split())[:limit]
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 def fetch_link() -> dict:
     key = os.environ.get("FA_INTERNAL_KEY", "").strip()
     if not key:
         raise RuntimeError("FA_INTERNAL_KEY 가 없어요")
-    r = requests.get(LIVE_PLAN_URL, headers={"x-fa-key": key}, timeout=25)
-    r.raise_for_status()
-    return r.json()
+    for attempt in (1, 2):   # 12-15: 서버가 잠에서 깨느라 25초를 넘긴 적이 있어 한 번 더 기다린다
+        try:
+            r = requests.get(LIVE_PLAN_URL, headers={"x-fa-key": key}, timeout=40)
+            r.raise_for_status()
+            return r.json()
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if attempt == 2:
+                raise
+            print(f"(FA 투자 여정 응답 늦음 — 한 번 더 시도: {type(exc).__name__})")
+    raise RuntimeError("unreachable")
 
 
 def report_status(state: str, **kw) -> None:
@@ -65,7 +90,7 @@ def account_check(mode: str) -> dict:
     try:   # 계좌번호조회(ka00001)는 아직 실계좌로 확인 전 — 안 돼도 매매는 막지 않는다(화면엔 '확인 못 함')
         no = K.get_account_no(mode=mode)
     except Exception as exc:  # noqa: BLE001
-        print(f"(계좌번호 조회 실패: {type(exc).__name__})")
+        print(f"(계좌번호 조회 실패: {why(exc)})")
         no = None
     if no:
         out["acct_tail"] = "".join(ch for ch in no if ch.isdigit())[-4:] or None
@@ -144,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         link = fetch_link()
     except Exception as exc:  # noqa: BLE001
-        msg = f"-> {label} FA 투자 여정 실전 연결을 못 읽어 오늘은 쉼 — {type(exc).__name__}"
+        msg = f"-> {label} FA 투자 여정 실전 연결을 못 읽어 오늘은 쉼 — {why(exc, 120)}"
         print(msg)
         telegram(f"🏦 FA 실전(키움)\n• {msg[3 + len(label) + 1:]}")
         return 0
@@ -173,9 +198,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         acct = account_check(mode)
     except Exception as exc:  # noqa: BLE001 — 열쇠·계좌가 안 통하면 주문하지 않고 알린다
-        print(f"-> {label} 키움 실계좌 연결 오류 — {type(exc).__name__}. 오늘은 쉼")
-        report_status("error", run=run_kind, note=f"계좌 조회 실패({type(exc).__name__})")
-        telegram(f"🏦 FA 실전(키움)\n• 실계좌 연결 오류 — {type(exc).__name__}. 오늘은 쉬어요")
+        print(f"-> {label} 키움 실계좌 연결 오류 — {why(exc)}. 오늘은 쉼")
+        report_status("error", run=run_kind, note=f"계좌 조회 실패({why(exc, 60)})"[:80])
+        telegram(f"🏦 FA 실전(키움)\n• 실계좌 연결 오류 — {why(exc, 120)}. 오늘은 쉬어요")
         return 1
     if cfg["universe"] == "kr":
         import fabot_kr as M

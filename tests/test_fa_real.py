@@ -90,3 +90,38 @@ def test_account_no_failure_does_not_block(monkeypatch):
     monkeypatch.setattr(K, "get_account_no", boom)
     monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode="demo": {"ord_alow_amt": "500000"})
     assert fa_real.account_check("real") == {"buying_power": 5e5}
+
+
+def test_why_shows_broker_message_but_hides_keys(monkeypatch):
+    import fa_real as R
+    monkeypatch.setenv("KIWOOM_APP_KEY", "realkeyABC123")
+    exc = RuntimeError("Kiwoom 토큰 발급 실패 (mode=real, market=all): {'return_code': 3, 'return_msg': '허용되지 않은 IP 입니다', 'appkey': 'realkeyABC123', 'token': 'zzz'}")
+    out = R.why(exc)
+    assert out.startswith("RuntimeError: ")
+    assert "허용되지 않은 IP" in out and "return_code" in out
+    assert "realkeyABC123" not in out and "zzz" not in out
+    assert "x" * 40 not in R.why(RuntimeError("x" * 40))
+
+
+def test_fetch_link_retries_once_on_timeout(monkeypatch):
+    import requests
+    import fa_real as R
+    monkeypatch.setenv("FA_INTERNAL_KEY", "k" * 10)
+    calls = []
+
+    class Ok:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"linked": True}
+
+    def fake_get(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise requests.ReadTimeout("slow")
+        return Ok()
+
+    monkeypatch.setattr(R.requests, "get", fake_get)
+    assert R.fetch_link() == {"linked": True}
+    assert len(calls) == 2
