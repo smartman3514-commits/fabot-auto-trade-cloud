@@ -158,3 +158,21 @@ def test_kiwoom_http_error_keeps_message(monkeypatch):
         status_code = 200
         text = "{}"
     K._raise_http(Ok(), "x")   # 200 은 그냥 통과
+
+
+def test_tee_reconfigure_passes_through():
+    import io
+    import fa_real as R
+
+    class S(io.StringIO):
+        got = None
+
+        def reconfigure(self, **kw):
+            S.got = kw
+
+    a, b = S(), io.StringIO()
+    t = R._Tee(a, b)
+    t.reconfigure(encoding="utf-8")   # 멈추면 안 됨
+    assert S.got == {"encoding": "utf-8"}
+    t.write("x")
+    assert a.getvalue() == "x" and b.getvalue() == "x"

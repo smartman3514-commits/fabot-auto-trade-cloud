@@ -152,6 +152,12 @@ class _Tee(io.TextIOBase):
         for st in self.streams:
             st.flush()
 
+    def reconfigure(self, **kw):
+        """auto_trade_loop_kiwoom.py 가 읽힐 때 sys.stdout.reconfigure(encoding=...) 를 부른다(12-15 실전 첫 실행에서 멈춤)."""
+        for st in self.streams:
+            if hasattr(st, "reconfigure"):
+                st.reconfigure(**kw)
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="FA 실전 — 키움 실계좌(FA 투자 여정에서 넘긴 구성)")
