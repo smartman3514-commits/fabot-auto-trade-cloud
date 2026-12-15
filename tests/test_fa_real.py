@@ -138,3 +138,23 @@ def test_relay_only_for_real_mode(monkeypatch):
     monkeypatch.delenv("KIWOOM_RELAY_KEY")
     assert K._base_url("real") == K.REAL_BASE_URL       # 둘 다 있어야 켜짐
     assert K._relay_header("real") == {}
+
+
+def test_kiwoom_http_error_keeps_message(monkeypatch):
+    import kiwoom_client as K
+    import fa_real as R
+
+    class Resp:
+        status_code = 400
+        text = '{"error":"BAD_REQUEST","status":400,"message":"Required request body is missing"}'
+
+    try:
+        K._raise_http(Resp(), "토큰 (real/domestic)")
+    except RuntimeError as exc:
+        out = R.why(exc)
+    assert "HTTP 400" in out and "Required request body is missing" in out
+
+    class Ok:
+        status_code = 200
+        text = "{}"
+    K._raise_http(Ok(), "x")   # 200 은 그냥 통과
