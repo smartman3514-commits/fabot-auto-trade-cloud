@@ -25,7 +25,7 @@ import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import re
@@ -81,6 +81,89 @@ def report_status(state: str, **kw) -> None:
         requests.post(LIVE_PLAN_URL.replace("/live-plan", "/live-status"), json=body, headers={"x-fa-key": key}, timeout=20)
     except requests.RequestException as exc:
         print(f"(연결 상태 알리기 실패: {type(exc).__name__})")
+
+
+YAHOO_US = {"BRKb": "BRK-B", "BRK/B": "BRK-B"}
+DEPOSIT_BUFFER = 10_000   # RP 계산 때 남겨 둘 여유(수수료·환율 흔들림)
+
+
+def _yahoo_tk(sl) -> str:
+    if sl.rule == "cash" or not sl.code:
+        return ""
+    return YAHOO_US.get(sl.code, sl.code) if sl.currency == "USD" else f"{sl.code}.KS"
+
+
+def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today) -> dict:
+    """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
+    FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
+    RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
+    내일이 매달 넣는 날(첫 거래일)이면 이번 달 입금분도 FA가 쓰기 시작하니 미리 알려 준다."""
+    import live_book
+    usd_need = sum(p.cash for p in pos.values() if p.sleeve.currency == "USD" and p.cash > 0)
+    krw_need = sum(p.cash for p in pos.values() if p.sleeve.currency == "KRW" and p.sleeve.rule != "cash" and p.cash > 0)
+    usd_mult = (1 + 0.011) / 0.95
+    need = krw_need + usd_need * fx * usd_mult
+    out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
+           "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None}
+    nxt = today + timedelta(days=1)
+    while not live_book._is_open(nxt):
+        nxt += timedelta(days=1)
+    start = date.fromisoformat(cfg["start_date"])
+    monthly = float(cfg.get("monthly") or 0)
+    if monthly > 0 and nxt > start and nxt == live_book.first_open_day(nxt.year, nxt.month):
+        w_cash = sum(p.sleeve.weight for p in pos.values() if p.sleeve.rule == "cash")
+        w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
+        add = monthly * (1 - w_cash - w_usd) + monthly * w_usd * usd_mult
+        out["next_deposit"] = {"date": nxt.isoformat(), "add": round(add)}
+        if buying_power is not None:
+            out["room_next"] = max(0, round(buying_power - need - add - DEPOSIT_BUFFER))
+    return out
+
+
+def book_snapshot(M, universe: str, buying_power: float | None) -> dict:
+    """실전 장부를 FA 투자 여정 '실전투자' 탭으로 보낼 모양으로(12-15 인선 "이 화면을 실전투자 화면으로도").
+    값 매기기(지금 시세)는 FA 투자 여정이 화면을 열 때 한다. 여기엔 수량·원가·현금·넣은 돈·사고판 것만."""
+    import live_book
+    if universe == "kr":
+        cfg = M.load_config(); trades = M.fetch_trades(); fx = 1.0
+    else:
+        cfg = M.resolve_capital(M.load_config()); trades = M.fetch_v2_trades(); fx = float(cfg.get("fx") or 0)
+    pos = M.build_ledger(cfg, trades)
+    today = datetime.now(KST).date()
+    by_ledger = {p.sleeve.ledger: p.sleeve for p in pos.values()}
+    sleeves = [{"key": k, "name": p.sleeve.ledger, "tk": _yahoo_tk(p.sleeve), "usd": p.sleeve.currency == "USD",
+                "qty": round(p.qty, 6), "cost": round(p.cost, 4), "cash": round(p.cash, 4)} for k, p in pos.items()]
+    tr = []
+    for t in trades:
+        sl = by_ledger.get(t["ticker"])
+        if t["action"] not in ("buy", "sell", "dividend"):
+            continue
+        tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else "", "usd": bool(sl and sl.currency == "USD"),
+                   "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
+    return {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
+            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in live_book.deposits(cfg, today)],
+            "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today)}
+
+
+def send_book(book: dict) -> bool:
+    key = os.environ.get("FA_INTERNAL_KEY", "").strip()
+    if not key:
+        return False
+    try:
+        r = requests.post(LIVE_PLAN_URL.replace("/live-plan", "/live-book"), json={"book": book}, headers={"x-fa-key": key}, timeout=40)
+        return r.ok
+    except requests.RequestException as exc:
+        print(f"(실전 장부 보내기 실패: {type(exc).__name__})")
+        return False
+
+
+def rp_alert(rp: dict) -> str | None:
+    nd = rp.get("next_deposit")
+    if not nd:
+        return None
+    return (f"• 내일({nd['date'][5:].replace('-', '/')})은 매달 넣는 돈이 장부에 들어가는 날이에요. "
+            f"이번 달 입금분 약 {nd['add']:,}원을 FA가 쓰기 시작해요. RP에 넣어 두셨다면 오늘 장중에 풀어 주세요"
+            + (f" (내일부터 RP로 둘 수 있는 돈 {rp['room_next']:,}원)" if rp.get("room_next") is not None else ""))
 
 
 def account_check(mode: str) -> dict:
@@ -226,6 +309,18 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
     report_status("ok" if rc == 0 else "error", run=run_kind, note=None if rc == 0 else "실행 중 오류(로그 확인)", **acct)
     text = summary(buf.getvalue(), label, names, preview)
+    rp = None
+    try:   # 12-15 인선: 실전투자 탭(장부)과 RP 잡는 양 — 실패해도 매매에는 영향 없음
+        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"))
+        rp = book["rp"]
+        if rp.get("room") is not None:
+            print(f"-> {label} RP로 넣어 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
+        print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
+    except Exception as exc:  # noqa: BLE001
+        print(f"(실전 장부 만들기 실패: {why(exc)})")
+    alert = rp_alert(rp) if rp and datetime.now(KST).hour < 12 else None   # 새벽(미국장 마감) 실행에서만 — 그날 낮에 풀 수 있게
+    if alert:
+        text = (text + "\n" if text else "🏦 FA 실전(키움)\n") + alert
     if text:
         telegram(text)
     return rc
