@@ -125,3 +125,16 @@ def test_fetch_link_retries_once_on_timeout(monkeypatch):
     monkeypatch.setattr(R.requests, "get", fake_get)
     assert R.fetch_link() == {"linked": True}
     assert len(calls) == 2
+
+
+def test_relay_only_for_real_mode(monkeypatch):
+    import kiwoom_client as K
+    monkeypatch.setenv("KIWOOM_RELAY_URL", "https://relay.example/")
+    monkeypatch.setenv("KIWOOM_RELAY_KEY", "r" * 20)
+    assert K._base_url("real") == "https://relay.example"
+    assert K._relay_header("real") == {"x-relay-key": "r" * 20}
+    assert K._base_url("demo") == K.DEMO_BASE_URL      # 모의는 늘 직접
+    assert K._relay_header("demo") == {}
+    monkeypatch.delenv("KIWOOM_RELAY_KEY")
+    assert K._base_url("real") == K.REAL_BASE_URL       # 둘 다 있어야 켜짐
+    assert K._relay_header("real") == {}

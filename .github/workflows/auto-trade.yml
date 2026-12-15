@@ -124,6 +124,9 @@ jobs:
           # 2026-12-15 인선(실전투자): 키움 실전 전용 계좌 열쇠 — 인선이 직접 넣는다. 없으면 fa_real.py 가 조용히 건너뜀
           KIWOOM_APP_KEY: ${{ secrets.KIWOOM_APP_KEY }}
           KIWOOM_APP_SECRET: ${{ secrets.KIWOOM_APP_SECRET }}
+          # 12-15: 키움 실전은 등록한 IP 만 받아서 실전 요청만 FA 중계(고정 IP 136.116.243.53)를 거친다
+          KIWOOM_RELAY_URL: https://kiwoom-relay-391404582003.us-central1.run.app
+          KIWOOM_RELAY_KEY: ${{ secrets.KIWOOM_RELAY_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
