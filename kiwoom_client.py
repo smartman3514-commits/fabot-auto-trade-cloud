@@ -159,7 +159,7 @@ def _issue_token(mode: str, market: str, cred: Credential | None = None) -> str:
         }),
         timeout=20,
     )
-    response.raise_for_status()
+    _raise_http(response, f"토큰 ({mode}/{market})")
     body = response.json()
     if "token" not in body:
         raise RuntimeError(f"Kiwoom 토큰 발급 실패 (mode={mode}, market={market}): {body}")
@@ -167,6 +167,14 @@ def _issue_token(mode: str, market: str, cred: Credential | None = None) -> str:
     cache_path.write_text(json.dumps(body), encoding="utf-8")
     _token_cache[cache_key] = body
     return body["token"]
+
+
+def _raise_http(response, what: str) -> None:
+    """HTTP 오류면 키움이 보낸 문구까지 담아 올린다(12-15 중계 경유 400 의 이유가 안 보였음).
+    오류 응답에는 열쇠·토큰이 없고, 로그로 나갈 때 fa_real.why() 가 한 번 더 지운다."""
+    if response.status_code >= 400:
+        text = " ".join((response.text or "").split())[:300]
+        raise RuntimeError(f"Kiwoom HTTP {response.status_code} {what}: {text}")
 
 
 def _headers(mode: str, market: str, api_id: str, cred: Credential | None = None) -> dict:
@@ -212,7 +220,7 @@ def _post(
                 break
             if attempt < retries:
                 time.sleep(2 * (attempt + 1))
-        response.raise_for_status()
+        _raise_http(response, f"{api_id} ({mode}/{market})")
         data = response.json()
         if data.get("return_code") in (0, "0", None):
             return data
