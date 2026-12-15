@@ -61,5 +61,23 @@ def test_summary_uses_product_names_and_marks_preview():
 
 def test_no_key_skips_quietly(monkeypatch, capsys):
     monkeypatch.delenv("KIWOOM_APP_KEY", raising=False)
+    monkeypatch.delenv("FA_INTERNAL_KEY", raising=False)
     assert fa_real.main([]) == 0
     assert "열쇠" in capsys.readouterr().out
+
+
+def test_no_key_but_linked_reports_no_key(monkeypatch):
+    """12-15 인선("API 연결은요?"): 연결은 됐는데 실계좌 열쇠가 없으면 FA 투자 여정 칸에 '열쇠 없음'을 남긴다."""
+    monkeypatch.delenv("KIWOOM_APP_KEY", raising=False)
+    monkeypatch.setenv("FA_INTERNAL_KEY", "k")
+    monkeypatch.setattr(fa_real, "fetch_link", lambda: {"linked": True, "plan_status": "running"})
+    got = []
+    monkeypatch.setattr(fa_real, "report_status", lambda state, **kw: got.append((state, kw)))
+    assert fa_real.main([]) == 0 and got == [("no_key", {"run": "check"})]
+
+
+def test_account_check_sends_only_last4(monkeypatch):
+    import kiwoom_client as K
+    monkeypatch.setattr(K, "get_account_no", lambda mode="demo": "5512-3456-78")
+    monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode="demo": {"ord_alow_amt": "1000000"})
+    assert fa_real.account_check("real") == {"acct_tail": "5678", "buying_power": 1e6}

@@ -46,6 +46,32 @@ def fetch_link() -> dict:
     return r.json()
 
 
+def report_status(state: str, **kw) -> None:
+    """FA 투자 여정 실전 칸에 연결 상태를 남긴다(12-15 인선 "어떤 계좌로? API 연결은?"). 계좌는 끝 4자리만. 실패해도 매매는 계속."""
+    key = os.environ.get("FA_INTERNAL_KEY", "").strip()
+    if not key:
+        return
+    body = {"state": state, **{k: v for k, v in kw.items() if v is not None}}
+    try:
+        requests.post(LIVE_PLAN_URL.replace("/live-plan", "/live-status"), json=body, headers={"x-fa-key": key}, timeout=20)
+    except requests.RequestException as exc:
+        print(f"(연결 상태 알리기 실패: {type(exc).__name__})")
+
+
+def account_check(mode: str) -> dict:
+    """열쇠가 실제로 통하는지: 계좌번호 끝 4자리와 원화 주문가능금액."""
+    import kiwoom_client as K
+    out = {}
+    no = K.get_account_no(mode=mode)
+    if no:
+        out["acct_tail"] = "".join(ch for ch in no if ch.isdigit())[-4:] or None
+    c = K.get_domestic_cash_balance(mode=mode)
+    v = c.get("ord_alow_amt") if isinstance(c, dict) else None
+    if v not in (None, ""):
+        out["buying_power"] = max(0.0, float(str(v).replace(",", "")))
+    return out
+
+
 def build_config(base: dict, link: dict) -> dict:
     uni = link.get("universe") or "us"
     return {**base, "broker": "kiwoom", "universe": uni, "profile": link["profile"], "defense": link.get("defense") or "half",
@@ -107,7 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     base = json.loads(REAL_CONFIG.read_text(encoding="utf-8"))
     mode = base.get("kiwoom_mode") or "real"
     label = base.get("label") or "실전"
-    if mode == "real" and not (os.environ.get("KIWOOM_APP_KEY") and os.environ.get("KIWOOM_APP_SECRET")):
+    has_key = mode != "real" or bool(os.environ.get("KIWOOM_APP_KEY") and os.environ.get("KIWOOM_APP_SECRET"))
+    if not has_key and not os.environ.get("FA_INTERNAL_KEY"):
         print(f"-> {label} 키움 실계좌 열쇠(KIWOOM_APP_KEY·SECRET)가 아직 없어요 — 건너뜀")
         return 0
     try:
@@ -119,6 +146,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not link.get("linked"):
         print("실전 연결 없음(FA 투자 여정 '실전으로 넘기기' 전) — 건너뜀")
+        return 0
+    if not has_key:
+        print(f"-> {label} 키움 실계좌 열쇠(KIWOOM_APP_KEY·SECRET)가 아직 없어요 — 건너뜀")
+        report_status("no_key", run="check")
         return 0
     if link.get("plan_status") not in ("running", "stop_requested"):   # 해지 신청 7일 동안은 그대로 굴러감(FA 투자 여정과 같게)
         print(f"-> {label} FA 투자 여정 가상 운용이 '{link.get('plan_status')}' — 주문 안 함")
@@ -134,6 +165,14 @@ def main(argv: list[str] | None = None) -> int:
 
     import rebalance as RB
     preview = (not args.live) or RB.blocked(cfg)
+    run_kind = "preview" if preview else "live"
+    try:
+        acct = account_check(mode)
+    except Exception as exc:  # noqa: BLE001 — 열쇠·계좌가 안 통하면 주문하지 않고 알린다
+        print(f"-> {label} 키움 실계좌 연결 오류 — {type(exc).__name__}. 오늘은 쉼")
+        report_status("error", run=run_kind, note=f"계좌 조회 실패({type(exc).__name__})")
+        telegram(f"🏦 FA 실전(키움)\n• 실계좌 연결 오류 — {type(exc).__name__}. 오늘은 쉬어요")
+        return 1
     if cfg["universe"] == "kr":
         import fabot_kr as M
         run = lambda: M.run_live(dry_run=not args.live, force_market=args.market)
@@ -150,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001 — 오류여도 알림은 보낸다
             print(f"-> {label} 오류로 중단 — {type(exc).__name__}: {exc}")
             rc = 1
+    report_status("ok" if rc == 0 else "error", run=run_kind, note=None if rc == 0 else "실행 중 오류(로그 확인)", **acct)
     text = summary(buf.getvalue(), label, names, preview)
     if text:
         telegram(text)
