@@ -176,3 +176,37 @@ def test_tee_reconfigure_passes_through():
     assert S.got == {"encoding": "utf-8"}
     t.write("x")
     assert a.getvalue() == "x" and b.getvalue() == "x"
+
+
+def _pos(**cash):
+    from types import SimpleNamespace as N
+    cur = {"TQQQ": "USD", "GOLD": "KRW", "CASH": "KRW"}
+    rule = {"TQQQ": "curve", "GOLD": "gold", "CASH": "cash"}
+    w = {"TQQQ": .5, "GOLD": .3, "CASH": .2}
+    return {k: N(cash=v, sleeve=N(currency=cur[k], rule=rule[k], weight=w[k])) for k, v in cash.items()}
+
+
+def test_rp_room_keeps_what_fa_may_spend():
+    from datetime import date
+    import fa_real as R
+    pos = _pos(TQQQ=100.0, GOLD=300_000.0, CASH=200_000.0)   # 달러 칸 $100, 금 칸 30만, 현금 칸 20만
+    cfg = {"start_date": "2026-12-15", "monthly": 1_000_000}
+    out = R.rp_room(pos, 1400.0, 1_000_000, cfg, date(2026, 12, 16))
+    need = 300_000 + 100 * 1400 * 1.011 / 0.95
+    assert out["need"] == round(need)
+    assert out["room"] == round(1_000_000 - need - R.DEPOSIT_BUFFER)   # 현금 칸 20만은 RP 가능 쪽
+    assert "next_deposit" not in out
+
+
+def test_rp_alert_day_before_monthly_deposit():
+    from datetime import date
+    import fa_real as R
+    pos = _pos(TQQQ=0.0, GOLD=0.0, CASH=0.0)
+    cfg = {"start_date": "2026-12-15", "monthly": 1_000_000}
+    out = R.rp_room(pos, 1400.0, 2_000_000, cfg, date(2026, 12, 31))   # 다음 거래일 2027-01-04(1/1 휴일, 주말)
+    assert out["next_deposit"]["date"] == "2027-01-04"
+    add = 1_000_000 * .3 + 1_000_000 * .5 * 1.011 / 0.95
+    assert out["next_deposit"]["add"] == round(add)
+    assert out["room_next"] == round(2_000_000 - add - R.DEPOSIT_BUFFER)
+    assert "풀어 주세요" in R.rp_alert(out)
+    assert R.rp_alert(R.rp_room(pos, 1400.0, 2_000_000, cfg, date(2026, 12, 16))) is None
