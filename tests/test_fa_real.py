@@ -81,3 +81,12 @@ def test_account_check_sends_only_last4(monkeypatch):
     monkeypatch.setattr(K, "get_account_no", lambda mode="demo": "5512-3456-78")
     monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode="demo": {"ord_alow_amt": "1000000"})
     assert fa_real.account_check("real") == {"acct_tail": "5678", "buying_power": 1e6}
+
+
+def test_account_no_failure_does_not_block(monkeypatch):
+    import kiwoom_client as K
+    def boom(mode="demo"):
+        raise RuntimeError("ka00001")
+    monkeypatch.setattr(K, "get_account_no", boom)
+    monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode="demo": {"ord_alow_amt": "500000"})
+    assert fa_real.account_check("real") == {"buying_power": 5e5}

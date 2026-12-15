@@ -62,7 +62,11 @@ def account_check(mode: str) -> dict:
     """열쇠가 실제로 통하는지: 계좌번호 끝 4자리와 원화 주문가능금액."""
     import kiwoom_client as K
     out = {}
-    no = K.get_account_no(mode=mode)
+    try:   # 계좌번호조회(ka00001)는 아직 실계좌로 확인 전 — 안 돼도 매매는 막지 않는다(화면엔 '확인 못 함')
+        no = K.get_account_no(mode=mode)
+    except Exception as exc:  # noqa: BLE001
+        print(f"(계좌번호 조회 실패: {type(exc).__name__})")
+        no = None
     if no:
         out["acct_tail"] = "".join(ch for ch in no if ch.isdigit())[-4:] or None
     c = K.get_domestic_cash_balance(mode=mode)
