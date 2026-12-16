@@ -120,7 +120,39 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today) 
     return out
 
 
-def book_snapshot(M, universe: str, buying_power: float | None) -> dict:
+def won_view(deposits: list, usd_weight: float, trades: list[dict], fx_on) -> dict:
+    """12-16 인선("이게 실제에요?"): 달러 칸 몫이 실제로는 무엇으로 있는지 다시 센다.
+    장부는 달러 칸 몫을 넣은 날 환율로 달러로 적지만, 실제 계좌에선 살 때까지 원화다 — 환율이 올라도 번 돈이 아니다.
+    - 넣은 돈: 원화 그대로 쌓임. 살 때: 판 돈으로 생긴 진짜 달러를 먼저 쓰고(통합증거금 순서), 모자라면 그날 환율로 원화에서
+    - 팔 때: 진짜 달러로 남음
+    trades: [{date, name, action, qty, price}] 달러 칸만. 돌려주는 것: krw(아직 환전 안 한 원화) · usd(진짜 달러) · cost(상품별 산 값, 원)
+    환율은 그날 종가라 키움 정산환율과 조금 다를 수 있다(계좌 대조로 확인)."""
+    krw = usd = 0.0
+    qty: dict[str, float] = {}
+    cost: dict[str, float] = {}
+    ev = [(d, 0, i, a) for i, (d, a) in enumerate(deposits)]
+    ev += [(date.fromisoformat(t["date"]), 1, i, t) for i, t in enumerate(trades) if t["action"] in ("buy", "sell")]
+    for d, kind, _, x in sorted(ev, key=lambda e: e[:3]):
+        if kind == 0:
+            krw += x * usd_weight
+            continue
+        n, q, amt = x["name"], x["qty"], x["qty"] * x["price"]
+        if x["action"] == "buy":
+            r = fx_on(d)
+            own = min(max(usd, 0.0), amt)
+            usd -= own
+            krw -= (amt - own) * r
+            qty[n] = qty.get(n, 0.0) + q
+            cost[n] = cost.get(n, 0.0) + amt * r
+        else:
+            had = qty.get(n, 0.0)
+            cost[n] = cost.get(n, 0.0) * (1 - min(1.0, q / had)) if had > 0 else 0.0
+            qty[n] = had - q
+            usd += amt
+    return {"krw": krw, "usd": usd, "cost": cost}
+
+
+def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict | None = None) -> dict:
     """실전 장부를 FA 투자 여정 '실전투자' 탭으로 보낼 모양으로(12-15 인선 "이 화면을 실전투자 화면으로도").
     값 매기기(지금 시세)는 FA 투자 여정이 화면을 열 때 한다. 여기엔 수량·원가·현금·넣은 돈·사고판 것만."""
     import live_book
@@ -140,9 +172,53 @@ def book_snapshot(M, universe: str, buying_power: float | None) -> dict:
             continue
         tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else "", "usd": bool(sl and sl.currency == "USD"),
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
-    return {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
-            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in live_book.deposits(cfg, today)],
-            "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today)}
+    deps = live_book.deposits(cfg, today)
+    out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
+           "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today)}
+    w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
+    if w_usd > 0:
+        rate: dict = {}
+        fx_day = lambda d: rate.setdefault(d, M.fx_on(d))
+        usd_tr = [t for t in tr if t["usd"]]
+        wv = won_view(deps, w_usd, usd_tr, fx_day)
+        out["won"] = {"krw": round(wv["krw"], 2), "usd": round(wv["usd"], 4)}
+        for sl in sleeves:
+            if sl["usd"]:
+                sl["cost_krw"] = round(wv["cost"].get(sl["name"], 0.0))
+        for t in usd_tr:
+            if t["action"] in ("buy", "sell"):
+                t["fx"] = round(fx_day(date.fromisoformat(t["date"])), 2)
+    if acct_cash:
+        out["acct"] = acct_cash
+    return out
+
+
+def _amt(v) -> float | None:
+    try:
+        return float(str(v).replace(",", "")) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def account_cash(mode: str) -> dict:
+    """키움 계좌의 실제 원화·달러 잔고(결제 뒤 기준) — 실전투자 탭에서 FA 장부와 견준다. 못 읽은 쪽은 None.
+    달러는 결제가 며칠 걸려 d4 → d0 순서로 처음 값이 있는 칸(FA System broker_live.js 와 같게)."""
+    import kiwoom_client as K
+    out = {"krw": None, "usd": None}
+    try:
+        c = K.get_domestic_cash_balance(mode=mode)
+        out["krw"] = next((v for v in (_amt(c.get("d2_entra")), _amt(c.get("ord_alow_amt"))) if v is not None), None)
+    except Exception as exc:  # noqa: BLE001
+        print(f"(계좌 원화 잔고 조회 실패: {why(exc)})")
+    try:
+        u = K.get_overseas_cash_balance(mode=mode)
+        vals = [_amt(u.get(f"d{i}_usd_fx_entr")) for i in (4, 3, 2, 1, 0)]
+        got = [v for v in vals if v is not None]
+        out["usd"] = next((v for v in got if v), 0.0) if got else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"(계좌 달러 잔고 조회 실패: {why(exc)})")
+    return out
 
 
 def send_book(book: dict) -> bool:
@@ -311,10 +387,12 @@ def main(argv: list[str] | None = None) -> int:
     text = summary(buf.getvalue(), label, names, preview)
     rp = None
     try:   # 12-15 인선: 실전투자 탭(장부)과 RP 잡는 양 — 실패해도 매매에는 영향 없음
-        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"))
+        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), account_cash(mode))
         rp = book["rp"]
         if rp.get("room") is not None:
             print(f"-> {label} RP로 넣어 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
+        ac = book.get("acct") or {}
+        print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
