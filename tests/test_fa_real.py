@@ -236,6 +236,11 @@ def test_account_cash_reads_settled_and_survives_failure(monkeypatch):
     monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode: {"d2_entra": "000001000000", "ord_alow_amt": "999"})
     monkeypatch.setattr(K, "get_overseas_cash_balance", lambda mode: {"d4_usd_fx_entr": "0.00", "d0_usd_fx_entr": "12.50"})
     assert R.account_cash("real") == {"krw": 1_000_000.0, "usd": 12.5}
+    # 12-16 실계좌 실측: 결제 대기가 없으면 d2_entra 가 0 — 예수금을 본다
+    monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode: {"entr": "1000000", "d2_entra": "0", "ord_alow_amt": "1000000"})
+    assert R.account_cash("real")["krw"] == 1_000_000.0
+    monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode: {"entr": "1000000", "d2_entra": "0", "ord_alow_amt": "300000"})
+    assert R.account_cash("real")["krw"] == 300_000.0
 
     def boom(mode):
         raise RuntimeError("x")
