@@ -208,10 +208,10 @@ def account_cash(mode: str) -> dict:
     out = {"krw": None, "usd": None}
     try:
         c = K.get_domestic_cash_balance(mode=mode)
-        ref = _amt(c.get("ord_alow_amt"))   # 진단: 금액은 찍지 않고(공개 기록) 칸 이름과 상태만
-        kind = lambda v: "0" if v == 0 else ("=주문가능" if v == ref else "다른 값")
-        print("(진단 kt00001: " + ", ".join(f"{k}:{kind(_amt(v))}" for k, v in c.items() if _amt(v) is not None and k != "return_code" and (_amt(v) != 0 or "entr" in k)) + ")")
-        out["krw"] = next((v for v in (_amt(c.get("d2_entra")), _amt(c.get("ord_alow_amt"))) if v is not None), None)
+        # 12-16 실측: 실계좌는 결제 대기 매매가 없으면 d2_entra(이틀 뒤 예수금)를 0 으로 준다 — 그때는 예수금(entr)과
+        # 주문가능 중 작은 쪽(통합증거금이면 주문가능에 달러 몫이 섞일 수 있고, 산 직후엔 예수금이 아직 안 줄어 있다)
+        now = [v for v in (_amt(c.get("entr")), _amt(c.get("ord_alow_amt"))) if v is not None]
+        out["krw"] = _amt(c.get("d2_entra")) or (min(now) if now else None)
     except Exception as exc:  # noqa: BLE001
         print(f"(계좌 원화 잔고 조회 실패: {why(exc)})")
     try:
