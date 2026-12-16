@@ -210,3 +210,34 @@ def test_rp_alert_day_before_monthly_deposit():
     assert out["room_next"] == round(2_000_000 - add - R.DEPOSIT_BUFFER)
     assert "풀어 주세요" in R.rp_alert(out)
     assert R.rp_alert(R.rp_room(pos, 1400.0, 2_000_000, cfg, date(2026, 12, 16))) is None
+
+
+def test_won_view_unexchanged_money_stays_won():
+    """12-16 인선("이게 실제에요?"): 안 산 달러 칸 몫은 환율이 올라도 원화 그대로."""
+    from datetime import date
+    import fa_real as R
+    rate = {date(2026, 12, 15): 1300.0, date(2026, 12, 20): 1400.0, date(2027, 1, 10): 1500.0, date(2027, 1, 12): 1450.0}
+    dep = [(date(2026, 12, 15), 1_000_000.0)]
+    assert R.won_view(dep, .6, [], rate.get) == {"krw": 600_000.0, "usd": 0.0, "cost": {}}
+    buy = {"date": "2026-12-20", "name": "TQQQ", "action": "buy", "qty": 2.0, "price": 50.0}
+    out = R.won_view(dep, .6, [buy], rate.get)
+    assert out == {"krw": 460_000.0, "usd": 0.0, "cost": {"TQQQ": 140_000.0}}          # $100 × 1400원이 실제로 나감
+    sell = {"date": "2027-01-10", "name": "TQQQ", "action": "sell", "qty": 1.0, "price": 60.0}
+    out = R.won_view(dep, .6, [buy, sell], rate.get)
+    assert out == {"krw": 460_000.0, "usd": 60.0, "cost": {"TQQQ": 70_000.0}}           # 판 돈은 진짜 달러
+    again = {"date": "2027-01-12", "name": "SCHD", "action": "buy", "qty": 1.0, "price": 80.0}
+    out = R.won_view(dep, .6, [buy, sell, again], rate.get)
+    assert out["usd"] == 0.0 and out["krw"] == 460_000.0 - 20 * 1450                    # 진짜 달러 $60 먼저, 모자란 $20만 원화에서
+
+
+def test_account_cash_reads_settled_and_survives_failure(monkeypatch):
+    import fa_real as R
+    import kiwoom_client as K
+    monkeypatch.setattr(K, "get_domestic_cash_balance", lambda mode: {"d2_entra": "000001000000", "ord_alow_amt": "999"})
+    monkeypatch.setattr(K, "get_overseas_cash_balance", lambda mode: {"d4_usd_fx_entr": "0.00", "d0_usd_fx_entr": "12.50"})
+    assert R.account_cash("real") == {"krw": 1_000_000.0, "usd": 12.5}
+
+    def boom(mode):
+        raise RuntimeError("x")
+    monkeypatch.setattr(K, "get_overseas_cash_balance", boom)
+    assert R.account_cash("real") == {"krw": 1_000_000.0, "usd": None}
