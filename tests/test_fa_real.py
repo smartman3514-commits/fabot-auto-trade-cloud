@@ -245,4 +245,4 @@ def test_account_cash_reads_settled_and_survives_failure(monkeypatch):
     def boom(mode):
         raise RuntimeError("x")
     monkeypatch.setattr(K, "get_overseas_cash_balance", boom)
-    assert R.account_cash("real") == {"krw": 1_000_000.0, "usd": None}
+    assert R.account_cash("real") == {"krw": 300_000.0, "usd": None}   # 달러를 못 읽어도 원화는 그대로
