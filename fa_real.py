@@ -208,6 +208,9 @@ def account_cash(mode: str) -> dict:
     out = {"krw": None, "usd": None}
     try:
         c = K.get_domestic_cash_balance(mode=mode)
+        ref = _amt(c.get("ord_alow_amt"))   # 진단: 금액은 찍지 않고(공개 기록) 칸 이름과 상태만
+        kind = lambda v: "0" if v == 0 else ("=주문가능" if v == ref else "다른 값")
+        print("(진단 kt00001: " + ", ".join(f"{k}:{kind(_amt(v))}" for k, v in c.items() if _amt(v) is not None and k != "return_code" and (_amt(v) != 0 or "entr" in k)) + ")")
         out["krw"] = next((v for v in (_amt(c.get("d2_entra")), _amt(c.get("ord_alow_amt"))) if v is not None), None)
     except Exception as exc:  # noqa: BLE001
         print(f"(계좌 원화 잔고 조회 실패: {why(exc)})")
@@ -355,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["KIWOOM_MODE"] = mode                       # 이 프로세스에서만 — kiwoom_client 를 처음 부르기 전에
     os.environ["FA_KR_CONFIG" if cfg["universe"] == "kr" else "FA_V2_CONFIG"] = str(tmp)
     print(f"=== FA 실전 · {cfg['account']} · {UNI_NAME.get(cfg['universe'], cfg['universe'])} · {link.get('level', cfg['profile'])} "
-          f"· 처음 {cfg['lump']:,.0f}원 + 매달 {cfg['monthly']:,.0f}원 · {cfg['start_date']}부터 · 계좌 {'실전' if mode == 'real' else '모의'} ===")
+          f"· {cfg['start_date']}부터 · 계좌 {'실전' if mode == 'real' else '모의'} ===")
 
     import rebalance as RB
     preview = (not args.live) or RB.blocked(cfg)
@@ -390,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), account_cash(mode))
         rp = book["rp"]
         if rp.get("room") is not None:
-            print(f"-> {label} RP로 넣어 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
+            print("(RP로 넣어 둘 수 있는 돈 계산: 됨 — 금액은 실전투자 탭에서)")   # 실행 기록이 공개라 금액은 찍지 않는다
         ac = book.get("acct") or {}
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
