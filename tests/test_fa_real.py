@@ -45,7 +45,10 @@ def test_fund_splits_each_deposit_and_converts_dollar_sleeves():
 
 def test_build_config_keeps_books_apart():
     base = json.load(open(os.path.join(os.path.dirname(fa_real.__file__), "real_config.json"), encoding="utf-8"))
-    assert base["approval"]["required"] is True and base["approval"]["approved"] is False   # 실전은 승인 전엔 미리보기
+    import rebalance as RB
+    assert base["approval"]["required"] is True   # 실전은 늘 승인이 필요한 계좌다. 12-17 인선이 한 번 승인해 켰다(approved)
+    assert RB.blocked({**base, "approval": {**base["approval"], "approved": False}})        # 끄면 언제든 미리보기로 돌아간다
+    assert not RB.blocked({**base, "approval": {**base["approval"], "approved": True}})
     link = {"profile": "p5", "defense": "half", "weights": P5, "lump": 0, "monthly": 1e6, "universe": "kr", "start_date": "2026-12-16"}
     c = fa_real.build_config(base, link)
     assert c["account"] == "키움 실전 국내" and c["book"] == "kr_real" and c["broker"] == "kiwoom"
@@ -246,3 +249,62 @@ def test_account_cash_reads_settled_and_survives_failure(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(K, "get_overseas_cash_balance", boom)
     assert R.account_cash("real") == {"krw": 300_000.0, "usd": None}   # 달러를 못 읽어도 원화는 그대로
+
+
+def test_kiwoom_rest_never_orders_twice(monkeypatch):
+    """12-17: 첫 주문이 실패로 보였어도 키움에 들어가 있으면 같은 수량을 또 내지 않는다."""
+    import time
+    import fabot_kr
+    import fabot_v2 as V
+    import kiwoom_client as K
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    held, oso = {"n": 5}, {"rows": []}
+    monkeypatch.setattr(fabot_kr, "_holding_qty", lambda code: held["n"])
+    monkeypatch.setattr(K, "get_domestic_unfilled_orders", lambda stk_cd, mode: {"oso": oso["rows"]})
+    assert V._kiwoom_rest("411060", 2, 0, 5) == 2                                   # 정말 안 들어갔으면 남은 만큼
+    oso["rows"] = [{"oso_qty": "2", "io_tp_nm": "+매수"}]
+    assert V._kiwoom_rest("411060", 2, 0, 5) == 0                                   # 걸려 있으면 또 안 냄
+    oso["rows"] = []; held["n"] = 7
+    assert V._kiwoom_rest("411060", 2, 0, 5) == 0                                   # 이미 샀으면 또 안 냄
+    held["n"] = 6
+    assert V._kiwoom_rest("411060", 2, 0, 5) == 1
+
+    def boom(stk_cd, mode):
+        raise RuntimeError("x")
+    monkeypatch.setattr(K, "get_domestic_unfilled_orders", boom)
+    assert V._kiwoom_rest("411060", 2, 0, 5) == 0                                   # 못 물어보면 안 냄
+
+
+def test_domestic_buy_does_not_duplicate_after_relay_error(monkeypatch):
+    """중계 502 로 추격이 멈췄는데 실제로는 다 체결된 경우: 주문 0번 더, 기록은 2주."""
+    import time
+    import auto_trade_loop_kiwoom as A
+    import cooldown
+    import fabot_kr
+    import fabot_v2 as V
+    import fill_price
+    import kiwoom_client as K
+    from types import SimpleNamespace as N
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    seq = [0, 2, 2, 2, 2]
+    monkeypatch.setattr(fabot_kr, "_holding_qty", lambda code: seq.pop(0) if len(seq) > 1 else seq[0])
+    monkeypatch.setattr(K, "get_domestic_orderbook", lambda code, mode: {"sel_fpr_bid": "22000"})
+    monkeypatch.setattr(K, "get_domestic_unfilled_orders", lambda stk_cd, mode: {"oso": []})
+    sent, logged = [], []
+    monkeypatch.setattr(K, "place_domestic_order", lambda *a, **k: sent.append(a) or {"return_code": 0, "ord_no": "1"})
+    monkeypatch.setattr(cooldown, "log_trade", lambda **k: logged.append(k))
+    monkeypatch.setattr(fill_price, "safe", lambda *a: 22000.0)
+    monkeypatch.setattr(V, "kr_chase_seconds", lambda s: 60.0)
+
+    class Chase:
+        filled_qty = 0
+
+        def __init__(self, *a, max_seconds=0, **k):
+            self.max_seconds = max_seconds
+
+        def run(self):
+            raise RuntimeError("Kiwoom HTTP 502")
+    monkeypatch.setattr(A, "KiwoomChaseOrder", Chase)
+    p = V._domestic_buy(N(code="411060", key="GOLD", ledger="ACE KRX금현물(411060)"), 46_000, 20, False, "시험")
+    V.kr_settle([p])
+    assert sent == [] and [x["quantity"] for x in logged] == [2]
