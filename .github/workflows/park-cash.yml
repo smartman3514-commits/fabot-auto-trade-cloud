@@ -8,6 +8,10 @@ on:
   schedule:
     - cron: "20 0-4 * * 1-5"   # 09:20 · 10:20 · 11:20 · 12:20 · 13:20 KST 평일
     - cron: "20 15-18 * * 1-5"  # 뉴욕 오전 10~오후 2시대(서머타임이면 1시간 늦게)
+  # 12-17: GitHub 예약이 몇 시간씩 밀리거나 빠져서(12-17 12:20·13:20 안 돎) 정시 실행은 cron-job.org → repository_dispatch(park-cash).
+  # 위 schedule 은 보험으로 둔다. 둘 다 와도 줄을 서고(concurrency), 할 일이 없으면 아무것도 안 해서 두 번 사지 않는다.
+  repository_dispatch:
+    types: [park-cash]
   workflow_dispatch:           # 손으로 부르면 언제나 미리보기(주문 없음)
     inputs:
       market:
@@ -50,7 +54,7 @@ jobs:
           KIWOOM_RELAY_KEY: ${{ secrets.KIWOOM_RELAY_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          REAL_FLAG: ${{ github.event_name == 'schedule' && '--live' || format('--market {0}', inputs.market) }}
+          REAL_FLAG: ${{ (github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && '--live' || format('--market {0}', inputs.market) }}
         run: |
           set -o pipefail
           python -u fa_real.py --park $REAL_FLAG | tee park_result.txt
