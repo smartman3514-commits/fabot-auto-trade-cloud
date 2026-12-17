@@ -93,7 +93,17 @@ def _yahoo_tk(sl) -> str:
     return YAHOO_US.get(sl.code, sl.code) if sl.currency == "USD" else f"{sl.code}.KS"
 
 
-def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today) -> dict:
+WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸. TQQQ 는 막혀 있어도 공포 매수(dip_plan)를 하니 넣지 않는다
+WAIT_MARGIN = .03            # 기준선에 3% 안으로 다가오면 미리 '곧 쓸 돈'으로 돌린다(RP 를 풀 시간)
+
+
+def rp_waiting(cape: dict | None) -> bool:
+    """QLD·QQQM 몫이 당분간 쉬는 중인가. CAPE 를 못 읽었으면(cape=None) 아니라고 본다 — 돈을 묶지 않는 쪽이 안전."""
+    c = cape or {}
+    return bool(c.get("hot") and c.get("cape") and c.get("line") and c["cape"] > c["line"] * (1 + WAIT_MARGIN))
+
+
+def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -103,8 +113,16 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today) 
     krw_need = sum(p.cash for p in pos.values() if p.sleeve.currency == "KRW" and p.sleeve.rule != "cash" and p.cash > 0)
     usd_mult = (1 + 0.011) / 0.95
     need = krw_need + usd_need * fx * usd_mult
+    # 12-17 인선("RP 얼마나 잡아야 되는지 그 양도 화면에"): 쉬는 중인 칸의 돈은 '곧 쓸 돈'에서 뺀다
+    idle = {k: p for k, p in pos.items() if waiting and k in WAIT_KEYS and p.sleeve.currency == "USD"}
+    need_all, wait = need, sum(p.cash for p in idle.values() if p.cash > 0) * fx * usd_mult
+    need -= wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
-           "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None}
+           "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
+           "wait": round(wait)}
+    # 쉬던 돈을 쓸 때가 됐는데 계좌 원화가 많이 모자라면(RP 에 들어가 있음) 풀어 달라고 알린다
+    if not waiting and buying_power is not None and need_all - buying_power > .1 * need_all:
+        out["release"] = round(need_all - buying_power)
     nxt = today + timedelta(days=1)
     while not live_book._is_open(nxt):
         nxt += timedelta(days=1)
@@ -113,7 +131,8 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today) 
     if monthly > 0 and nxt > start and nxt == live_book.first_open_day(nxt.year, nxt.month):
         w_cash = sum(p.sleeve.weight for p in pos.values() if p.sleeve.rule == "cash")
         w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
-        add = monthly * (1 - w_cash - w_usd) + monthly * w_usd * usd_mult
+        w_idle = sum(p.sleeve.weight for p in idle.values())
+        add = monthly * (1 - w_cash - w_usd) + monthly * (w_usd - w_idle) * usd_mult
         out["next_deposit"] = {"date": nxt.isoformat(), "add": round(add)}
         if buying_power is not None:
             out["room_next"] = max(0, round(buying_power - need - add - DEPOSIT_BUFFER))
@@ -173,9 +192,15 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
         tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else "", "usd": bool(sl and sl.currency == "USD"),
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
     deps = live_book.deposits(cfg, today)
+    waiting = False
+    if universe != "kr":
+        try:
+            waiting = rp_waiting(M.cape_block())
+        except Exception as exc:  # noqa: BLE001 — 못 읽으면 RP 양만 작게(안전 쪽)
+            print(f"(RP 계산: 쉬는 돈 확인 실패 {why(exc)})")
     out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
-           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today)}
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting)}
     w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
     if w_usd > 0:
         rate: dict = {}
@@ -239,6 +264,9 @@ def send_book(book: dict) -> bool:
 def rp_alert(rp: dict) -> str | None:
     nd = rp.get("next_deposit")
     if not nd:
+        if rp.get("release"):
+            return (f"• FA가 곧 살 수 있는 때가 됐는데 계좌 원화가 약 {rp['release']:,}원 모자라요. "
+                    "RP에 넣어 두셨다면 오늘 장중에 풀어 주세요")
         return None
     return (f"• 내일({nd['date'][5:].replace('-', '/')})은 매달 넣는 돈이 장부에 들어가는 날이에요. "
             f"이번 달 입금분 약 {nd['add']:,}원을 FA가 쓰기 시작해요. RP에 넣어 두셨다면 오늘 장중에 풀어 주세요"
