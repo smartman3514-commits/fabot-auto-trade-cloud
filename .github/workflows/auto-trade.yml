@@ -239,11 +239,25 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           # 2026-09-07: repository_dispatch로 오면 github.event.schedule이 비어 있어서
           # 위 문자열 비교만으로는 "미국장용 트리거인지"를 알 수 없다. cron-job.org가
           # client_payload.kind: "tqqq"를 실어 보내는 경우도 같이 인정한다.
           TQQQ_WINDOW_CRON: ${{ github.event.schedule == '15,45 19,20,21 * * 0-5' || github.event.client_payload.kind == 'tqqq' }}
         run: |
+          # 2026-12-17 인선("텔레그램에 왜 이렇게 나오나요?"): 주문 없는 확인 실행과, 몇 시간 늦게 돈 예약(실행 창 밖)이
+          # 내용 없는 '국내장 마감' 알림을 보냈다 → 둘 다 조용히. 진짜 마감 알림이 빠지면 close_watch 가 따로 알린다.
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "주문 없는 확인 실행이라 텔레그램을 보내지 않습니다."
+            exit 0
+          fi
+          if [ "$TQQQ_WINDOW_CRON" != "true" ] \
+             && grep -qs "실행 창 밖 — 건너뜁니다" kis_result.txt && grep -qs "실행 창 밖 — 건너뜁니다" kiwoom_result.txt \
+             && ! grep -qs "매매기록 저장\|체결되지 않음\|오류로 중단" kis_result.txt kiwoom_result.txt \
+             && [ "$(cat kis_rc.txt 2>/dev/null || echo 1)" = 0 ] && [ "$(cat kiwoom_rc.txt 2>/dev/null || echo 1)" = 0 ]; then
+            echo "두 계좌 모두 실행 창 밖이라 텔레그램을 보내지 않습니다."
+            exit 0
+          fi
           # 2026-08-31: TQQQ 마감 크론이 하루 6번으로 늘어나서(서머타임 대응), 그중
           # "아직 마감 창 아님"으로 조용히 건너뛴 실행까지 매번 알리면 하루 5번씩 쓸데없는
           # 알림이 간다. 이 여러 번 중 "아직 마감 창 아님"으로 건너뛴 실행만 조용히
