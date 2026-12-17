@@ -296,6 +296,23 @@ def account_income(mode: str, start: str, rp_have: float | None) -> list[dict]:
         return []
 
 
+def tell_usd(book: dict, mode: str, start: str, out: str, live: bool) -> None:
+    """이번 실행에서 미국 ETF 를 팔아 달러가 생겼으면 SGOV 계산을 한 번 보낸다. 실패해도 매매에는 영향 없음."""
+    import parking
+    try:
+        rows = parking.history(mode, start, datetime.now(KST).date())
+        fee = parking.us_fee_rate(rows)
+        print(f"(미국 주식 실제 수수료: {f'{fee * 100:.3f}%' if fee is not None else '아직 모름'} · 수수료 칸 {'있음' if any('fc_cmsn' in r for r in rows) else '없음'})")
+        usd = float((book.get("won") or {}).get("usd") or 0)
+        sold = any("매매기록 저장 완료" in ln and " sell " in ln and not re.search(r"\(\w{6}\)", ln) for ln in out.splitlines())
+        if live and sold and usd > 0:
+            text = parking.usd_notice(usd, fee, *parking.sgov_yield())
+            if text:
+                print(text); telegram(text)
+    except Exception as exc:  # noqa: BLE001
+        print(f"(달러 알림 계산 실패: {why(exc)})")
+
+
 def send_book(book: dict) -> bool:
     key = os.environ.get("FA_INTERNAL_KEY", "").strip()
     if not key:
@@ -471,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print("(RP 잔고 읽기: 안 됨)" if ac.get("rp") is None else f"-> {label} 키움 계좌의 RP {ac['rp']:,.0f}원")
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
+        if not args.park:
+            tell_usd(book, mode, cfg["start_date"], buf.getvalue(), not preview)
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
     if text:
