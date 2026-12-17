@@ -116,7 +116,7 @@ def rp_stage(cape: dict | None) -> str | None:
 
 
 def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False,
-            have: float | None = None, stage: str | None = None) -> dict:
+            have: float | None = None, stage: str | None = None, parked: float = 0.0) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -134,8 +134,10 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
            "wait": round(wait), "have": round(have) if have is not None else None}
     # 쉬던 돈을 쓸 때가 다가오는데 그 돈이 RP 에 있으면 팔 금액을 보낸다 — 알림은 FA 투자 여정의 아침 8시 30분 텔레그램 한 곳에서만
-    if stage and (have or 0) >= 1 and buying_power is not None and need_all > buying_power:
-        out.update(stage=stage, release=round(min(need_all - buying_power, have)))
+    # parked = FA가 스스로 파는 머니마켓 ETF 금액 — 그만큼은 사람이 RP 를 안 팔아도 된다
+    short = need_all - buying_power - parked if buying_power is not None else 0
+    if stage and (have or 0) >= 1 and short >= 1:
+        out.update(stage=stage, release=round(min(short, have)))
     nxt = today + timedelta(days=1)
     while not live_book._is_open(nxt):
         nxt += timedelta(days=1)
@@ -184,10 +186,11 @@ def won_view(deposits: list, usd_weight: float, trades: list[dict], fx_on) -> di
     return {"krw": krw, "usd": usd, "cost": cost}
 
 
-def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict | None = None) -> dict:
+def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict | None = None, income: list | None = None) -> dict:
     """실전 장부를 FA 투자 여정 '실전투자' 탭으로 보낼 모양으로(12-15 인선 "이 화면을 실전투자 화면으로도").
     값 매기기(지금 시세)는 FA 투자 여정이 화면을 열 때 한다. 여기엔 수량·원가·현금·넣은 돈·사고판 것만."""
     import live_book
+    import parking
     if universe == "kr":
         cfg = M.load_config(); trades = M.fetch_trades(); fx = 1.0
     else:
@@ -202,9 +205,10 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
         sl = by_ledger.get(t["ticker"])
         if t["action"] not in ("buy", "sell", "dividend"):
             continue
-        tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else "", "usd": bool(sl and sl.currency == "USD"),
+        tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else f"{parking.CODE}.KS" if t["ticker"] == parking.NAME else "", "usd": bool(sl and sl.currency == "USD"),
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
     deps = live_book.deposits(cfg, today)
+    park = parking.ledger(trades)
     waiting, stage = False, None
     if universe != "kr":
         try:
@@ -214,7 +218,12 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
             print(f"(RP 계산: 쉬는 돈 확인 실패 {why(exc)})")
     out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
-           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"), stage)}
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"), stage, park["cost"])}
+    if universe != "kr":
+        out["rp"]["auto"] = True      # 12-17 인선("tiger로 해줘요"): 쉬는 돈은 FA가 TIGER 머니마켓액티브로 스스로 굴린다
+        out["park"] = park
+    if income:
+        out["income"] = income        # 실제로 들어온 이자·배당(키움 거래내역) — 칸이 쓰지는 않고 총액·수익에만 더한다
     w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
     if w_usd > 0:
         rate: dict = {}
@@ -273,19 +282,18 @@ def account_rp(mode: str) -> float | None:
         return None
 
 
-HISTORY_KEYS = ("trde_dt", "rmrk_nm", "trde_kind_nm", "io_tp_nm", "stk_nm", "crnc_cd", "trde_amt", "exct_amt", "int_ls_usfe", "incm_resi_tax", "fc_exct_amt")
-
-
-def print_history(mode: str, start: str, end: str) -> None:
-    """키움 거래내역에서 종류·금액만 찍는다(계좌번호·입금자·처리자 칸은 찍지 않는다) — 이자가 어떤 이름으로 적히는지 확인용."""
-    import kiwoom_client as K
+def account_income(mode: str, start: str, rp_have: float | None) -> list[dict]:
+    """12-17 인선("현금은 이자로 계산해야 된다"): 시작일부터 실제로 들어온 이자·배당. 못 읽으면 빈 목록(추정하지 않는다)."""
+    import parking
     try:
-        rows = K.get_account_history(start.replace("-", ""), end.replace("-", ""), mode=mode)
-        print(f"(거래내역 {len(rows)}줄)")
-        for r in rows[:40]:
-            print("  " + " | ".join(f"{k}={str(r.get(k) or '').strip()}" for k in HISTORY_KEYS if str(r.get(k) or "").strip().strip("0.")))
+        rows = parking.history(mode, start, datetime.now(KST).date())
+        got = parking.income(rows, rp_have)
+        kinds = sorted({" ".join(str(r.get(k) or "").strip() for k in ("trde_kind_nm", "rmrk_nm")) for r in rows})
+        print(f"(거래내역 {len(rows)}줄 — {' · '.join(kinds)[:300]} / 이자·배당 {len(got)}건)")   # 이름이 바뀌면 바로 보이게
+        return got
     except Exception as exc:  # noqa: BLE001
         print(f"(거래내역 조회 실패: {why(exc)})")
+        return []
 
 
 def send_book(book: dict) -> bool:
@@ -379,6 +387,7 @@ class _Tee(io.TextIOBase):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="FA 실전 — 키움 실계좌(FA 투자 여정에서 넘긴 구성)")
     ap.add_argument("--market", choices=["us", "kr"], help="실행 창과 상관없이 이 시장 기준으로 계산")
+    ap.add_argument("--park", action="store_true", help="쉬는 돈(머니마켓 ETF)만 사고판다 — 낮 실행용")
     ap.add_argument("--live", action="store_true", help="주문을 낸다(승인 전이면 그래도 미리보기만)")
     args = ap.parse_args(argv)
 
@@ -432,27 +441,35 @@ def main(argv: list[str] | None = None) -> int:
         import fabot_v2 as M
         run = lambda: M.run_live(dry_run=not args.live, force_market=args.market)
     names = {s.key: s.ledger for s in M.SLEEVES}
+    if args.park:
+        if cfg["universe"] == "kr":
+            print("(국내 ETF 구성은 쉬는 돈 자동 운용을 쓰지 않음)")
+            return 0
+        import parking
+        run = lambda: parking.run(M, mode, label, not preview, acct.get("buying_power"))
 
     buf = io.StringIO()
     rc = 0
     with contextlib.redirect_stdout(_Tee(sys.stdout, buf)):
         try:
-            run()
+            done = run()
+            if args.park and done:
+                acct = account_check(mode)        # 사고판 뒤의 주문가능금액으로
         except Exception as exc:  # noqa: BLE001 — 오류여도 알림은 보낸다
             print(f"-> {label} 오류로 중단 — {type(exc).__name__}: {exc}")
             rc = 1
     report_status("ok" if rc == 0 else "error", run=run_kind, note=None if rc == 0 else "실행 중 오류(로그 확인)", **acct)
     text = summary(buf.getvalue(), label, names, preview)
     try:   # 12-15 인선: 실전투자 탭(장부)과 RP 잡는 양 — 실패해도 매매에는 영향 없음
-        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), {**account_cash(mode), "rp": account_rp(mode)})
+        cash_now = {**account_cash(mode), "rp": account_rp(mode)}
+        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), cash_now, account_income(mode, cfg["start_date"], cash_now["rp"]))
         rp = book["rp"]
         if rp.get("room") is not None:
             # 12-16 인선: 실행 기록의 금액은 가리지 않는다(실제로 굴리는 것을 공개해 증명). 열쇠·계좌번호는 계속 찍지 않는다
-            print(f"-> {label} RP로 넣어 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
+            print(f"-> {label} 쉬게 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
         ac = book.get("acct") or {}
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print("(RP 잔고 읽기: 안 됨)" if ac.get("rp") is None else f"-> {label} 키움 계좌의 RP {ac['rp']:,.0f}원")
-        print_history(mode, cfg["start_date"], book["asof"])
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
