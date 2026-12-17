@@ -103,26 +103,54 @@ def test_run_orders_only_when_live_in_window_and_books_match(monkeypatch, capsys
     assert "주문을 멈춤" in capsys.readouterr().out
 
 
-def test_usd_notice_uses_real_fee(monkeypatch):
+def test_real_fee_and_breakeven():
     buy = {"io_tp_nm": "매수", "crnc_cd": "USD", "fc_trde_amt": "200.00", "fc_cmsn": "0.14"}
     assert abs(P.us_fee_rate([buy, {"io_tp_nm": "입금", "crnc_cd": "USD", "fc_trde_amt": "9", "fc_cmsn": "1"}]) - .0007) < 1e-9
     assert P.us_fee_rate([{"io_tp_nm": "매수", "crnc_cd": "KRW", "trde_amt": "270000"}]) is None
-    assert P.usd_notice(50, .0007, 100.6, .04) is None                           # 1주도 안 되면 조용히
-    assert "16일 넘게" in P.usd_notice(1000, .0007, 100.6, .04)
-    assert "0.25%면 54일" in P.usd_notice(1000, None, 100.6, .04)
+    assert (P.breakeven_days(.0007, .04), P.breakeven_days(.0025, .04)) == (16, 54)
 
 
-def test_usd_notice_only_after_a_live_sale(monkeypatch):
+def test_usd_waits_long_enough_to_beat_the_fee():
+    f = lambda over, be, usd=1000.0, short=0.0, held=0, d=D: P.decide_usd(usd, short, over, 100.0, held, be, d)[:2]
+    assert f(.08, 16) == ("buy", 9) and f(.06, 16)[0] == "hold"      # 수수료 0.07%: 7% 넘게 위면
+    assert f(.12, 54)[0] == "hold" and f(.16, 54) == ("buy", 9)      # 수수료 0.25%: 15% 넘게 위라야
+    assert f(.20, 16, short=600) == ("buy", 3)                        # 곧 쓸 달러는 남김
+    assert f(.20, 16, usd=100, short=400, held=9) == ("sell", 4)      # 모자라면 그만큼 팖
+    assert f(.05, 16, held=9) == ("sell", 9) and f(.30, 16, held=9, d=date(2027, 12, 29)) == ("sell", 9)
+    assert f(None, 16, held=9)[0] == "hold"
+
+
+def test_us_window_follows_new_york():
+    k = lambda *a: datetime(*a, tzinfo=P.timezone.utc)
+    assert P.in_us_window(k(2027, 1, 12, 15, 20)) and not P.in_us_window(k(2027, 1, 12, 14, 20))
+    assert P.in_us_window(k(2027, 7, 13, 14, 20)) and not P.in_us_window(k(2027, 7, 13, 19, 20))
+    assert not P.in_us_window(k(2026, 12, 24, 17, 20))                 # 성탄절 전날은 13시에 닫음
+
+
+def test_run_us_uses_only_dollars_fa_made(monkeypatch, capsys):
     import fa_real
-    sent = []
-    monkeypatch.setattr(fa_real, "telegram", sent.append)
+    import auto_trade_loop_kiwoom as A
+    import kiwoom_client as K
+    nyt = datetime(2027, 1, 12, 16, 0, tzinfo=P.timezone.utc)
+    held, own, calls = {"n": 0}, {"v": 1000.0}, []
     monkeypatch.setattr(P, "history", lambda *a: [])
-    monkeypatch.setattr(P, "sgov_yield", lambda: (100.6, .04))
-    b, sale = {"won": {"usd": 900.0}}, "매매기록 저장 완료: 실전 sell TQQQ 10주"
-    fa_real.tell_usd(b, "real", "2026-12-15", sale, False)
-    fa_real.tell_usd(b, "real", "2026-12-15", "매매기록 저장 완료: 실전 buy TQQQ 10주", True)
-    fa_real.tell_usd(b, "real", "2026-12-15", "매매기록 저장 완료: 실전 sell ACE KRX금현물(411060) 1주", True)
-    fa_real.tell_usd({"won": {"usd": 0}}, "real", "2026-12-15", sale, True)
-    assert not sent
-    fa_real.tell_usd(b, "real", "2026-12-15", sale, True)
-    assert len(sent) == 1 and "$900.00" in sent[0]
+    monkeypatch.setattr(P, "sgov_yield", lambda: .04)
+    monkeypatch.setattr(fa_real, "real_usd", lambda *a: own["v"])
+    monkeypatch.setattr(A, "_overseas_holding", lambda *a: {"qty": held["n"], "avg_price": 100.0} if held["n"] else None)
+    monkeypatch.setattr(K, "get_overseas_orderbook", lambda *a, **k: {"sel_1bid": "+100.00", "buy_1bid": "-99.99"})
+    monkeypatch.setattr(P, "execute_us", lambda side, n, *a: calls.append((side, n)) or n)
+    go = lambda live=True, usd=5000.0, krw=1e6, now=nyt: P.run_us(_M, "real", "실전", live, {"usd": usd, "krw": krw}, 1e6, now)
+    assert go() == 9 and calls == [("buy", 9)]                         # 계좌에 $5,000 있어도 FA가 번 $1,000 만큼만
+    assert go(usd=300.0) == 2                                           # 아직 안 들어온 달러는 안 씀
+    calls.clear(); own["v"] = 0.0
+    assert go() == 0 and go(usd=None) == 0 and go(krw=None) == 0
+    own["v"] = 1000.0
+    assert go(live=False) == 0 and go(now=datetime(2027, 1, 12, 3, 0, tzinfo=P.timezone.utc)) == 0
+    held["n"] = 3                                                       # 장부에 없는 3주
+    assert go() == 0 and not calls and "주문을 멈춤" in capsys.readouterr().out
+
+
+def test_real_krw_never_counts_dollars():
+    import fa_real
+    assert fa_real.real_krw({"krw": 700_000}, 900_000) == 700_000
+    assert fa_real.real_krw({"krw": None}, 900_000) is None

@@ -1,12 +1,20 @@
-name: FA 실전 — 쉬는 돈 (TIGER 머니마켓액티브)
+name: FA 실전 — 쉬는 돈 (TIGER 머니마켓액티브 · SGOV)
 
 # 2026-12-17 인선("tiger로 해줘요, 머지하고요"): 당분간 안 쓰는 돈을 TIGER 머니마켓액티브(0043B0)에 넣고, 쓸 때가 다가오면 판다.
 # 규칙은 parking.py. 할 일이 없으면 아무것도 안 하므로 하루에 여러 번 불러도 안전하다(GitHub 예약이 늦거나 빠져도 한 번은 돌게).
-# 09:05~14:50 KST 밖이면 스크립트가 스스로 쉰다. 마감 실행(15:19)과 겹치지 않는다.
+# 12-17 인선("이 모든 것은 자동으로 해줘요. 또다시 물어보지 말고요"): 미국 ETF 를 팔아 생긴 달러는 미국 장 시간에 SGOV 로.
+# 09:05~14:50 KST · 뉴욕 10:00~15:00 밖이면 스크립트가 스스로 쉰다. 마감 실행(15:19)과 겹치지 않는다.
 on:
   schedule:
     - cron: "20 0-4 * * 1-5"   # 09:20 · 10:20 · 11:20 · 12:20 · 13:20 KST 평일
+    - cron: "20 15-18 * * 1-5"  # 뉴욕 오전 10~오후 2시대(서머타임이면 1시간 늦게)
   workflow_dispatch:           # 손으로 부르면 언제나 미리보기(주문 없음)
+    inputs:
+      market:
+        description: "미리볼 쪽 (kr = 원화 TIGER, us = 달러 SGOV)"
+        default: kr
+        type: choice
+        options: [kr, us]
 
 concurrency:
   group: fa-real-park
@@ -36,7 +44,7 @@ jobs:
           KIWOOM_RELAY_KEY: ${{ secrets.KIWOOM_RELAY_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          REAL_FLAG: ${{ github.event_name == 'schedule' && '--live' || '' }}
+          REAL_FLAG: ${{ github.event_name == 'schedule' && '--live' || format('--market {0}', inputs.market) }}
         run: |
           set -o pipefail
           python -u fa_real.py --park $REAL_FLAG | tee park_result.txt

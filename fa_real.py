@@ -205,7 +205,7 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
         sl = by_ledger.get(t["ticker"])
         if t["action"] not in ("buy", "sell", "dividend"):
             continue
-        tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else f"{parking.CODE}.KS" if t["ticker"] == parking.NAME else "", "usd": bool(sl and sl.currency == "USD"),
+        tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else {parking.NAME: f"{parking.CODE}.KS", parking.USD_NAME: parking.USD_CODE}.get(t["ticker"], ""), "usd": bool(sl and sl.currency == "USD") or t["ticker"] == parking.USD_NAME,
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
     deps = live_book.deposits(cfg, today)
     park = parking.ledger(trades)
@@ -222,6 +222,7 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
     if universe != "kr":
         out["rp"]["auto"] = True      # 12-17 인선("tiger로 해줘요"): 쉬는 돈은 FA가 TIGER 머니마켓액티브로 스스로 굴린다
         out["park"] = park
+        out["park_usd"] = parking.ledger(trades, parking.USD_NAME)
     if income:
         out["income"] = income        # 실제로 들어온 이자·배당(키움 거래내역) — 칸이 쓰지는 않고 총액·수익에만 더한다
     w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
@@ -229,7 +230,7 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
         rate: dict = {}
         fx_day = lambda d: rate.setdefault(d, M.fx_on(d))
         usd_tr = [t for t in tr if t["usd"]]
-        wv = won_view(deps, w_usd, usd_tr, fx_day)
+        wv = won_view(deps, w_usd, [t for t in usd_tr if t["name"] != parking.USD_NAME], fx_day)
         out["won"] = {"krw": round(wv["krw"], 2), "usd": round(wv["usd"], 4)}
         for sl in sleeves:
             if sl["usd"]:
@@ -296,21 +297,22 @@ def account_income(mode: str, start: str, rp_have: float | None) -> list[dict]:
         return []
 
 
-def tell_usd(book: dict, mode: str, start: str, out: str, live: bool) -> None:
-    """이번 실행에서 미국 ETF 를 팔아 달러가 생겼으면 SGOV 계산을 한 번 보낸다. 실패해도 매매에는 영향 없음."""
-    import parking
-    try:
-        rows = parking.history(mode, start, datetime.now(KST).date())
-        fee = parking.us_fee_rate(rows)
-        print(f"(미국 주식 실제 수수료: {f'{fee * 100:.3f}%' if fee is not None else '아직 모름'} · 수수료 칸 {'있음' if any('fc_cmsn' in r for r in rows) else '없음'})")
-        usd = float((book.get("won") or {}).get("usd") or 0)
-        sold = any("매매기록 저장 완료" in ln and " sell " in ln and not re.search(r"\(\w{6}\)", ln) for ln in out.splitlines())
-        if live and sold and usd > 0:
-            text = parking.usd_notice(usd, fee, *parking.sgov_yield())
-            if text:
-                print(text); telegram(text)
-    except Exception as exc:  # noqa: BLE001
-        print(f"(달러 알림 계산 실패: {why(exc)})")
+def real_krw(acct: dict, buying_power: float | None) -> float | None:
+    """쉬는 돈 계산에 쓸 원화 — 통합증거금이면 주문가능금액에 달러 몫이 섞일 수 있어 실제 원화 잔고와 견줘 작은 쪽."""
+    if buying_power is None or acct.get("krw") is None:
+        return None
+    return min(float(buying_power), float(acct["krw"]))
+
+
+def real_usd(M, cfg: dict, trades: list[dict]) -> float:
+    """장부로 센 진짜 달러(미국 ETF 를 팔아 생긴 것). 쉬는 달러 SGOV 매매는 빼기 전."""
+    import live_book
+    pos = M.build_ledger(cfg, trades)
+    led = {p.sleeve.ledger for p in pos.values() if p.sleeve.currency == "USD"}
+    tr = [{"date": t["trade_date"], "name": t["ticker"], "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)}
+          for t in trades if t["ticker"] in led]
+    w = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
+    return won_view(live_book.deposits(cfg, datetime.now(KST).date()), w, tr, M.fx_on)["usd"]
 
 
 def send_book(book: dict) -> bool:
@@ -463,7 +465,14 @@ def main(argv: list[str] | None = None) -> int:
             print("(국내 ETF 구성은 쉬는 돈 자동 운용을 쓰지 않음)")
             return 0
         import parking
-        run = lambda: parking.run(M, mode, label, not preview, acct.get("buying_power"))
+        # 낮(한국)엔 원화 → TIGER 머니마켓액티브, 밤(미국 장)엔 달러 → SGOV. 12-17 인선: 묻지 않고 전부 자동으로
+        us = args.market == "us" or (args.market is None and parking.in_us_window(datetime.now(KST)))
+
+        def run():
+            a = account_cash(mode)
+            if us:
+                return parking.run_us(M, mode, label, not preview, a, acct.get("buying_power"))
+            return parking.run(M, mode, label, not preview, real_krw(a, acct.get("buying_power")))
 
     buf = io.StringIO()
     rc = 0
@@ -488,8 +497,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print("(RP 잔고 읽기: 안 됨)" if ac.get("rp") is None else f"-> {label} 키움 계좌의 RP {ac['rp']:,.0f}원")
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
-        if not args.park:
-            tell_usd(book, mode, cfg["start_date"], buf.getvalue(), not preview)
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
     if text:
