@@ -84,6 +84,12 @@ jobs:
       contents: write
       actions: read
     steps:
+      # 12-17 인선("비용 최소화"): FA 투자 여정 서버는 쉬는 동안 꺼져 있어(늘 켜 두면 돈이 듦) 처음 부르면 20~40초 걸린다.
+      # 12-17 새벽엔 실전 연결 읽기가 3번 중 3번 첫 시도에 늦었다. 시작하자마자 한 번 불러 깨워 두면, 준비(설치)하는 동안 깨어난다.
+      # 응답은 기다리지 않는다(5초) — 실패해도 실행은 그대로.
+      - name: Wake FA journey server
+        run: curl -s -o /dev/null -m 5 https://fa-journey-391404582003.us-central1.run.app/health || true
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
