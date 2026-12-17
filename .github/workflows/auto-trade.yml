@@ -130,7 +130,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
-          REAL_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '' || '--live' }}
+          # 12-17: 예전 식은 '확인이면 빈칸'이었는데 GitHub 식에서 빈칸은 거짓이라 확인 실행에도 --live 가 붙었다.
+          # '확인이 아닐 때만 --live' 로 뒤집는다(정시 실행·보험 실행은 그대로 주문).
+          REAL_FLAG: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--live' || '' }}
         run: |
           VOICE_BRIEFING_TAG=kis python -u auto_trade_loop.py --realtime $DRY_RUN_FLAG > kis_result.txt 2>&1 &
           kis_pid=$!
