@@ -223,6 +223,12 @@ def run_us(M, mode: str, label: str, live: bool, acct: dict, buying_power: float
     if live and not in_us_window(now):
         print("(쉬는 달러: 미국 장 낮 시간이 아님 — 주문 안 함)")
         return 0
+    if not live:   # 미리보기: 달러가 없을 때도 종목 코드·조회가 통하는지 본다
+        try:
+            q = K.get_overseas_orderbook(USD_CODE, exchange=USD_EXCG, mode=mode)
+            print(f"(SGOV 조회: {q.get('return_msg')} · 매도 {q.get('sel_1bid')} · 매수 {q.get('buy_1bid')} · 보유 {_overseas_holding(USD_CODE, USD_EXCG)})")
+        except Exception as exc:  # noqa: BLE001
+            print(f"(SGOV 조회 안 됨: {fa_real.why(exc)})")
     krw = fa_real.real_krw(acct, buying_power)
     if acct.get("usd") is None or krw is None:
         print("(쉬는 달러: 계좌 잔고를 못 읽어 쉼)")
