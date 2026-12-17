@@ -94,17 +94,29 @@ def _yahoo_tk(sl) -> str:
 
 
 WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸. TQQQ 는 막혀 있어도 공포 매수(dip_plan)를 하니 넣지 않는다
-WAIT_MARGIN = .03            # 기준선에 3% 안으로 다가오면 미리 '곧 쓸 돈'으로 돌린다(RP 를 풀 시간)
+# 12-17 인선("돈을 쓰게 될 때 미리 알려 주면 팔면 되니까, 미리 알려 주는 시스템으로"): 1990~2026 실측(실러 CAPE × S&P500 일봉).
+# 막힘이 풀린 때마다 며칠 전에 이 선 안으로 들어왔나 — 3%: 25번 중 5번은 하루도 여유 없음 · 5%: 12번 모두 2거래일 이상(중간값 6.5일)
+WAIT_MARGIN = .05            # 기준선 5% 안: 미리 알림(soon) + 그때부터 '곧 쓸 돈'
+NOW_MARGIN = .03             # 3% 안이거나 이미 풀림: 오늘 팔아 달라고(now)
 
 
 def rp_waiting(cape: dict | None) -> bool:
     """QLD·QQQM 몫이 당분간 쉬는 중인가. CAPE 를 못 읽었으면(cape=None) 아니라고 본다 — 돈을 묶지 않는 쪽이 안전."""
     c = cape or {}
-    return bool(c.get("hot") and c.get("cape") and c.get("line") and c["cape"] > c["line"] * (1 + WAIT_MARGIN))
+    return bool(c.get("hot") and c.get("cape") and c.get("line") and rp_stage(c) is None)
+
+
+def rp_stage(cape: dict | None) -> str | None:
+    """RP 를 팔 때가 얼마나 가까운가. None = 아직 멀거나, 값을 못 읽음(못 읽었다고 팔라고 하지는 않는다)."""
+    c = cape or {}
+    if not c.get("cape") or not c.get("line"):
+        return None
+    over = c["cape"] / c["line"] - 1
+    return "now" if over <= NOW_MARGIN else "soon" if over <= WAIT_MARGIN else None
 
 
 def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False,
-            have: float | None = None) -> dict:
+            have: float | None = None, stage: str | None = None) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -121,10 +133,9 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
            "wait": round(wait), "have": round(have) if have is not None else None}
-    # 쉬던 돈을 쓸 때가 됐는데 계좌 원화가 많이 모자라면(RP 에 들어가 있음) 풀어 달라고 알린다
-    if not waiting and buying_power is not None and need_all - buying_power > .1 * need_all:
-        if have is None or have >= 1:   # RP 가 없다고 확인됐으면 풀 것이 없다(입금이 늦는 것일 뿐)
-            out["release"] = round(min(need_all - buying_power, have) if have else need_all - buying_power)
+    # 쉬던 돈을 쓸 때가 다가오는데 그 돈이 RP 에 있으면 팔 금액을 보낸다 — 알림은 FA 투자 여정의 아침 8시 30분 텔레그램 한 곳에서만
+    if stage and (have or 0) >= 1 and buying_power is not None and need_all > buying_power:
+        out.update(stage=stage, release=round(min(need_all - buying_power, have)))
     nxt = today + timedelta(days=1)
     while not live_book._is_open(nxt):
         nxt += timedelta(days=1)
@@ -194,15 +205,16 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
         tr.append({"date": t["trade_date"], "name": t["ticker"], "tk": _yahoo_tk(sl) if sl else "", "usd": bool(sl and sl.currency == "USD"),
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
     deps = live_book.deposits(cfg, today)
-    waiting = False
+    waiting, stage = False, None
     if universe != "kr":
         try:
-            waiting = rp_waiting(M.cape_block())
+            cape = M.cape_block()
+            waiting, stage = rp_waiting(cape), rp_stage(cape)
         except Exception as exc:  # noqa: BLE001 — 못 읽으면 RP 양만 작게(안전 쪽)
             print(f"(RP 계산: 쉬는 돈 확인 실패 {why(exc)})")
     out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
-           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"))}
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"), stage)}
     w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
     if w_usd > 0:
         rate: dict = {}
@@ -271,21 +283,6 @@ def send_book(book: dict) -> bool:
     except requests.RequestException as exc:
         print(f"(실전 장부 보내기 실패: {type(exc).__name__})")
         return False
-
-
-def rp_alert(rp: dict) -> str | None:
-    nd = rp.get("next_deposit")
-    if not nd:
-        if rp.get("release"):
-            if rp.get("have"):
-                return (f"• FA가 곧 살 수 있는 때가 됐어요. 키움에 넣어 두신 RP {rp['have']:,}원 중 "
-                        f"약 {rp['release']:,}원을 오늘 장중에 풀어 주세요")
-            return (f"• FA가 곧 살 수 있는 때가 됐는데 계좌 원화가 약 {rp['release']:,}원 모자라요. "
-                    "RP에 넣어 두셨다면 오늘 장중에 풀어 주세요")
-        return None
-    return (f"• 내일({nd['date'][5:].replace('-', '/')})은 매달 넣는 돈이 장부에 들어가는 날이에요. "
-            f"이번 달 입금분 약 {nd['add']:,}원을 FA가 쓰기 시작해요. RP에 넣어 두셨다면 오늘 장중에 풀어 주세요"
-            + (f" (내일부터 RP로 둘 수 있는 돈 {rp['room_next']:,}원)" if rp.get("room_next") is not None else ""))
 
 
 def account_check(mode: str) -> dict:
@@ -431,7 +428,6 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
     report_status("ok" if rc == 0 else "error", run=run_kind, note=None if rc == 0 else "실행 중 오류(로그 확인)", **acct)
     text = summary(buf.getvalue(), label, names, preview)
-    rp = None
     try:   # 12-15 인선: 실전투자 탭(장부)과 RP 잡는 양 — 실패해도 매매에는 영향 없음
         book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), {**account_cash(mode), "rp": account_rp(mode)})
         rp = book["rp"]
@@ -444,9 +440,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
-    alert = rp_alert(rp) if rp and datetime.now(KST).hour < 12 else None   # 새벽(미국장 마감) 실행에서만 — 그날 낮에 풀 수 있게
-    if alert:
-        text = (text + "\n" if text else "🏦 FA 실전(키움)\n") + alert
     if text:
         telegram(text)
     return rc

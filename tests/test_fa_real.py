@@ -201,7 +201,7 @@ def test_rp_room_keeps_what_fa_may_spend():
     assert "next_deposit" not in out
 
 
-def test_rp_alert_day_before_monthly_deposit():
+def test_rp_room_day_before_monthly_deposit():
     from datetime import date
     import fa_real as R
     pos = _pos(TQQQ=0.0, GOLD=0.0, CASH=0.0)
@@ -211,8 +211,7 @@ def test_rp_alert_day_before_monthly_deposit():
     add = 1_000_000 * .3 + 1_000_000 * .5 * 1.011 / 0.95
     assert out["next_deposit"]["add"] == round(add)
     assert out["room_next"] == round(2_000_000 - add - R.DEPOSIT_BUFFER)
-    assert "풀어 주세요" in R.rp_alert(out)
-    assert R.rp_alert(R.rp_room(pos, 1400.0, 2_000_000, cfg, date(2026, 12, 16))) is None
+    assert "next_deposit" not in R.rp_room(pos, 1400.0, 2_000_000, cfg, date(2026, 12, 16))
 
 
 def test_won_view_unexchanged_money_stays_won():
@@ -324,15 +323,18 @@ def test_rp_room_counts_only_truly_idle_money():
     assert out["room"] == round(1_000_000 - 350_000 - 200 * 1400 * m - R.DEPOSIT_BUFFER) and "release" not in out
     off = R.rp_room(pos, 1400.0, 1_000_000, cfg, d)
     assert off["room"] == 0 and off["wait"] == 0 and "release" not in off        # 환율 여유만큼 모자란 것은 알림 대상이 아님
-    parked = R.rp_room(pos, 1400.0, 700_000, cfg, d)                              # 30만 원을 RP 에 넣어 둔 채 쓸 때가 됨
-    assert parked["release"] > 0 and "풀어 주세요" in R.rp_alert(parked)
-    assert R.rp_alert(R.rp_room(pos, 1400.0, 700_000, cfg, d, waiting=True)) is None
+    parked = R.rp_room(pos, 1400.0, 700_000, cfg, d, have=300_000.0, stage="soon")   # 30만 원을 RP 에 넣어 둔 채 쓸 때가 다가옴
+    assert parked["release"] == 300_000 and parked["stage"] == "soon"
+    assert "release" not in R.rp_room(pos, 1400.0, 700_000, cfg, d, waiting=True, have=300_000.0)
 
 
 def test_rp_waiting_is_conservative():
     import fa_real as R
     assert R.rp_waiting({"hot": True, "cape": 36.1, "line": 34.1})
-    assert not R.rp_waiting({"hot": True, "cape": 34.9, "line": 34.1})            # 기준선에 가까우면 미리 푼다
+    assert not R.rp_waiting({"hot": True, "cape": 35.7, "line": 34.1})            # 기준선에 가까우면(5% 안) 미리 푼다
+    st = lambda c: R.rp_stage({"cape": c, "line": 100.0})
+    assert st(105.1) is None and st(104.9) == "soon" and st(103.1) == "soon" and st(102.9) == "now" and st(90.0) == "now"
+    assert R.rp_stage({"hot": True, "cape": None, "line": None}) is None          # 못 읽었다고 팔라고 하지 않는다
     assert not R.rp_waiting({"hot": False, "cape": 33.0, "line": 34.1})
     assert not R.rp_waiting({"hot": True, "cape": None, "line": None}) and not R.rp_waiting(None)
 
@@ -354,8 +356,8 @@ def test_account_rp_and_release_uses_what_is_really_there(monkeypatch):
     assert R.account_rp("real") is None
     pos = {"GOLD": N(cash=1_000_000.0, sleeve=N(currency="KRW", rule="gold", weight=1.0))}
     cfg = {"start_date": "2026-12-15", "monthly": 0}
-    go = lambda bp, have: R.rp_room(pos, 1.0, bp, cfg, date(2026, 12, 17), have=have)
+    go = lambda bp, have: R.rp_room(pos, 1.0, bp, cfg, date(2026, 12, 17), have=have, stage="now")
     got = go(730_000, 270_000.0)
-    assert got["have"] == 270_000 and got["release"] == 270_000 and "270,000원을 오늘 장중에 풀어" in R.rp_alert(got)
+    assert got["have"] == 270_000 and got["release"] == 270_000 and got["stage"] == "now"
     assert "release" not in go(730_000, 0.0)                      # RP 가 없으면 풀라고 하지 않는다
-    assert go(730_000, None)["release"] == 270_000                # 못 읽었으면 예전처럼
+    assert "release" not in go(730_000, None)                     # 못 읽었으면 이번엔 쉼(다음 실행에 다시)
