@@ -109,6 +109,39 @@ def history(mode: str, start: str, today: date) -> list[dict]:
     return rows
 
 
+def us_fee_rate(rows: list[dict]) -> float | None:
+    """키움이 실제로 뗀 미국 주식 수수료율(거래내역의 달러 매매 줄). 아직 매매가 없거나 칸이 비면 None."""
+    amt = fee = 0.0
+    for r in rows:
+        a, c = abs(_num(r.get("fc_trde_amt"))), abs(_num(r.get("fc_cmsn")))
+        if str(r.get("crnc_cd") or "") == "USD" and "매" in str(r.get("io_tp_nm") or "") and a > 0 and c > 0:
+            amt += a; fee += c
+    return fee / amt if amt else None
+
+
+def sgov_yield() -> tuple[float, float]:
+    """(1주 값, 최근 3개월 총수익 연환산) — 분배금 포함."""
+    import requests
+    r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/SGOV", params={"range": "6mo", "interval": "1d"},
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=20).json()["chart"]["result"][0]
+    a = [(t, p) for t, p in zip(r["timestamp"], r["indicators"]["adjclose"][0]["adjclose"]) if p]
+    b = [x for x in a if x[0] <= a[-1][0] - 91 * 86400][-1]
+    return float(r["meta"]["regularMarketPrice"]), (a[-1][1] / b[1] - 1) * 365 * 86400 / (a[-1][0] - b[0])
+
+
+def usd_notice(usd: float, fee: float | None, price: float, y: float) -> str | None:
+    """12-17 인선("달러 생기면 그렇게 해줘요"): 미국 ETF 를 판 달러가 1주 넘게 생기면 SGOV 가 이득인지 계산해 알린다(주문은 안 함)."""
+    if usd < price or y <= 0:
+        return None
+    net = y * .85                                             # 분배금 15% 원천징수 뒤
+    days = lambda f: max(1, math.ceil(2 * f / net * 365))     # 사고팔 때 수수료를 이자로 메우는 날수
+    head = f"💵 달러 ${usd:,.2f}가 생겼어요\nSGOV(미국 초단기 국채)는 지금 연 {y * 100:.2f}%, 세금 떼고 {net * 100:.2f}%예요. "
+    if fee is None:
+        return head + f"실제 수수료는 아직 못 읽었어요. 수수료가 0.07%면 {days(.0007)}일, 0.25%면 {days(.0025)}일 넘게 쉴 때 이득이에요."
+    gain = usd * (net * 30 / 365 - 2 * fee)
+    return head + f"키움이 실제로 뗀 수수료 {fee * 100:.3f}%로 계산하면 {days(fee)}일 넘게 쉴 때 이득이에요. 한 달 쉬면 약 ${abs(gain):,.2f} {'이득' if gain >= 0 else '손해'}예요."
+
+
 def holding_qty(mode: str) -> int:
     import kiwoom_client as K
     for h in K.get_domestic_holdings(mode=mode).get("acnt_evlt_remn_indv_tot", []):

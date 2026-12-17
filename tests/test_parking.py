@@ -101,3 +101,28 @@ def test_run_orders_only_when_live_in_window_and_books_match(monkeypatch, capsys
     calls = _wire(monkeypatch, 3)                                                    # 계좌 3주 · 장부 0주
     assert P.run(_M, "real", "실전", True, 500_000, noon) == 0 and not calls
     assert "주문을 멈춤" in capsys.readouterr().out
+
+
+def test_usd_notice_uses_real_fee(monkeypatch):
+    buy = {"io_tp_nm": "매수", "crnc_cd": "USD", "fc_trde_amt": "200.00", "fc_cmsn": "0.14"}
+    assert abs(P.us_fee_rate([buy, {"io_tp_nm": "입금", "crnc_cd": "USD", "fc_trde_amt": "9", "fc_cmsn": "1"}]) - .0007) < 1e-9
+    assert P.us_fee_rate([{"io_tp_nm": "매수", "crnc_cd": "KRW", "trde_amt": "270000"}]) is None
+    assert P.usd_notice(50, .0007, 100.6, .04) is None                           # 1주도 안 되면 조용히
+    assert "16일 넘게" in P.usd_notice(1000, .0007, 100.6, .04)
+    assert "0.25%면 54일" in P.usd_notice(1000, None, 100.6, .04)
+
+
+def test_usd_notice_only_after_a_live_sale(monkeypatch):
+    import fa_real
+    sent = []
+    monkeypatch.setattr(fa_real, "telegram", sent.append)
+    monkeypatch.setattr(P, "history", lambda *a: [])
+    monkeypatch.setattr(P, "sgov_yield", lambda: (100.6, .04))
+    b, sale = {"won": {"usd": 900.0}}, "매매기록 저장 완료: 실전 sell TQQQ 10주"
+    fa_real.tell_usd(b, "real", "2026-12-15", sale, False)
+    fa_real.tell_usd(b, "real", "2026-12-15", "매매기록 저장 완료: 실전 buy TQQQ 10주", True)
+    fa_real.tell_usd(b, "real", "2026-12-15", "매매기록 저장 완료: 실전 sell ACE KRX금현물(411060) 1주", True)
+    fa_real.tell_usd({"won": {"usd": 0}}, "real", "2026-12-15", sale, True)
+    assert not sent
+    fa_real.tell_usd(b, "real", "2026-12-15", sale, True)
+    assert len(sent) == 1 and "$900.00" in sent[0]
