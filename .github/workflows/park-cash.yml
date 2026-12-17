@@ -1,0 +1,43 @@
+name: FA 실전 — 쉬는 돈 (TIGER 머니마켓액티브)
+
+# 2026-12-17 인선("tiger로 해줘요, 머지하고요"): 당분간 안 쓰는 돈을 TIGER 머니마켓액티브(0043B0)에 넣고, 쓸 때가 다가오면 판다.
+# 규칙은 parking.py. 할 일이 없으면 아무것도 안 하므로 하루에 여러 번 불러도 안전하다(GitHub 예약이 늦거나 빠져도 한 번은 돌게).
+# 09:05~14:50 KST 밖이면 스크립트가 스스로 쉰다. 마감 실행(15:19)과 겹치지 않는다.
+on:
+  schedule:
+    - cron: "20 0-4 * * 1-5"   # 09:20 · 10:20 · 11:20 · 12:20 · 13:20 KST 평일
+  workflow_dispatch:           # 손으로 부르면 언제나 미리보기(주문 없음)
+
+concurrency:
+  group: fa-real-park
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  park:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 쉬는 돈 사고팔기
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}
+          KIWOOM_APP_KEY: ${{ secrets.KIWOOM_APP_KEY }}
+          KIWOOM_APP_SECRET: ${{ secrets.KIWOOM_APP_SECRET }}
+          KIWOOM_RELAY_URL: https://kiwoom-relay-391404582003.asia-northeast3.run.app
+          KIWOOM_RELAY_KEY: ${{ secrets.KIWOOM_RELAY_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REAL_FLAG: ${{ github.event_name == 'schedule' && '--live' || '' }}
+        run: |
+          set -o pipefail
+          python -u fa_real.py --park $REAL_FLAG | tee park_result.txt
+          if grep -q "체결되지 않음\|오류로 중단\|주문을 멈춤" park_result.txt; then exit 1; fi

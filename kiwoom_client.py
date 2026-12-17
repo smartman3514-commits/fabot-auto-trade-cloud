@@ -359,6 +359,14 @@ def get_domestic_cash_balance(mode: str = "demo", cred: Credential | None = None
     return _post_readonly(mode, "domestic", "kt00001", "/api/dostk/acnt", {"qry_tp": "2"}, cred=cred)
 
 
+def get_account_history(start: str, end: str, mode: str = "demo", cred: Credential | None = None) -> list[dict]:
+    """위탁종합거래내역요청(kt00015) — 입출금·이자·배당·RP 매매까지 전부(2026-12-17). start·end = YYYYMMDD."""
+    d = _post_readonly(mode, "domestic", "kt00015", "/api/dostk/acnt", {
+        "strt_dt": start, "end_dt": end, "tp": "0", "stk_cd": "", "crnc_cd": "", "gds_tp": "0",
+        "frgn_stex_code": "", "dmst_stex_tp": "%"}, cred=cred)
+    return d.get("trst_ovrl_trde_prps_array") or []
+
+
 def get_today_account_status(mode: str = "demo", cred: Credential | None = None) -> dict:
     """계좌별당일현황요청(kt00017) — RP평가금액(rp_evlt_amt)이 여기에만 따로 나온다(2026-12-17)."""
     return _post_readonly(mode, "domestic", "kt00017", "/api/dostk/acnt", {}, cred=cred)
