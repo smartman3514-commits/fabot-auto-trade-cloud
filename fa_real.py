@@ -273,6 +273,21 @@ def account_rp(mode: str) -> float | None:
         return None
 
 
+HISTORY_KEYS = ("trde_dt", "rmrk_nm", "trde_kind_nm", "io_tp_nm", "stk_nm", "crnc_cd", "trde_amt", "exct_amt", "int_ls_usfe", "incm_resi_tax", "fc_exct_amt")
+
+
+def print_history(mode: str, start: str, end: str) -> None:
+    """키움 거래내역에서 종류·금액만 찍는다(계좌번호·입금자·처리자 칸은 찍지 않는다) — 이자가 어떤 이름으로 적히는지 확인용."""
+    import kiwoom_client as K
+    try:
+        rows = K.get_account_history(start.replace("-", ""), end.replace("-", ""), mode=mode)
+        print(f"(거래내역 {len(rows)}줄)")
+        for r in rows[:40]:
+            print("  " + " | ".join(f"{k}={str(r.get(k) or '').strip()}" for k in HISTORY_KEYS if str(r.get(k) or "").strip().strip("0.")))
+    except Exception as exc:  # noqa: BLE001
+        print(f"(거래내역 조회 실패: {why(exc)})")
+
+
 def send_book(book: dict) -> bool:
     key = os.environ.get("FA_INTERNAL_KEY", "").strip()
     if not key:
@@ -437,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
         ac = book.get("acct") or {}
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
         print("(RP 잔고 읽기: 안 됨)" if ac.get("rp") is None else f"-> {label} 키움 계좌의 RP {ac['rp']:,.0f}원")
+        print_history(mode, cfg["start_date"], book["asof"])
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")
