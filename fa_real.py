@@ -93,7 +93,11 @@ def _yahoo_tk(sl) -> str:
     return YAHOO_US.get(sl.code, sl.code) if sl.currency == "USD" else f"{sl.code}.KS"
 
 
-WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸. TQQQ 는 막혀 있어도 공포 매수(dip_plan)를 하니 넣지 않는다
+WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸
+# 12-18 인선("달러 ETF 살려고 원화로 기다리는 돈이 있잖아요"): TQQQ 는 CAPE 가 막아도 공포 매수(fabot_v2.dip_plan)를 한다.
+# 그런데 공포 매수는 한 번의 하락에 칸의 20%(DIP_BUDGET)까지만 쓴다 — 그만큼(넉넉히 25%)만 원화로 남기고 나머지는 쉬는 돈.
+# 공포 매수는 밤(미국 마감)에 정해져 그날 낮에 머니마켓 ETF 를 팔 수 없으니, 남겨 둔 몫으로 바로 산다.
+DIP_KEEP = .25
 # 12-17 인선("돈을 쓰게 될 때 미리 알려 주면 팔면 되니까, 미리 알려 주는 시스템으로"): 1990~2026 실측(실러 CAPE × S&P500 일봉).
 # 막힘이 풀린 때마다 며칠 전에 이 선 안으로 들어왔나 — 3%: 25번 중 5번은 하루도 여유 없음 · 5%: 12번 모두 2거래일 이상(중간값 6.5일)
 WAIT_MARGIN = .05            # 기준선 5% 안: 미리 알림(soon) + 그때부터 '곧 쓸 돈'
@@ -127,8 +131,9 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     usd_mult = (1 + 0.011) / 0.95
     need = krw_need + usd_need * fx * usd_mult
     # 12-17 인선("RP 얼마나 잡아야 되는지 그 양도 화면에"): 쉬는 중인 칸의 돈은 '곧 쓸 돈'에서 뺀다
-    idle = {k: p for k, p in pos.items() if waiting and k in WAIT_KEYS and p.sleeve.currency == "USD"}
-    need_all, wait = need, sum(p.cash for p in idle.values() if p.cash > 0) * fx * usd_mult
+    idle = {k: p for k, p in pos.items() if waiting and k in WAIT_KEYS + ("TQQQ",) and p.sleeve.currency == "USD"}
+    keep = lambda k, p: DIP_KEEP * (p.cash + (getattr(p, "cost", 0.0) or 0.0)) if k == "TQQQ" else 0.0   # 공포 매수 몫
+    need_all, wait = need, sum(max(0.0, p.cash - keep(k, p)) for k, p in idle.items() if p.cash > 0) * fx * usd_mult
     need -= wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
@@ -146,7 +151,7 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     if monthly > 0 and nxt > start and nxt == live_book.first_open_day(nxt.year, nxt.month):
         w_cash = sum(p.sleeve.weight for p in pos.values() if p.sleeve.rule == "cash")
         w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
-        w_idle = sum(p.sleeve.weight for p in idle.values())
+        w_idle = sum(p.sleeve.weight * (1 - DIP_KEEP if k == "TQQQ" else 1) for k, p in idle.items())
         add = monthly * (1 - w_cash - w_usd) + monthly * (w_usd - w_idle) * usd_mult
         out["next_deposit"] = {"date": nxt.isoformat(), "add": round(add)}
         if buying_power is not None:

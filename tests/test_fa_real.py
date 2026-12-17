@@ -310,7 +310,7 @@ def test_domestic_buy_does_not_duplicate_after_relay_error(monkeypatch):
 
 
 def test_rp_room_counts_only_truly_idle_money():
-    """12-17: CAPE 가 막는 동안 QLD·QQQM 몫만 RP 가능. TQQQ 는 막혀 있어도 공포 매수를 하니 묶지 않는다."""
+    """12-17: CAPE 가 막는 동안 QLD·QQQM 몫은 RP 가능. 12-18: TQQQ 는 공포 매수 몫(25%)만 남기고 나머지도 쉬는 돈."""
     from datetime import date
     from types import SimpleNamespace as N
     import fa_real as R
@@ -319,8 +319,8 @@ def test_rp_room_counts_only_truly_idle_money():
     cfg = {"start_date": "2026-12-15", "monthly": 1_000_000}
     d, m = date(2026, 12, 17), 1.011 / .95
     out = R.rp_room(pos, 1400.0, 1_000_000, cfg, d, waiting=True)
-    assert out["wait"] == round(250 * 1400 * m) and out["need"] == round(350_000 + 200 * 1400 * m)
-    assert out["room"] == round(1_000_000 - 350_000 - 200 * 1400 * m - R.DEPOSIT_BUFFER) and "release" not in out
+    assert out["wait"] == round((250 + 150) * 1400 * m) and out["need"] == round(350_000 + 50 * 1400 * m)
+    assert out["room"] == round(1_000_000 - 350_000 - 50 * 1400 * m - R.DEPOSIT_BUFFER) and "release" not in out
     off = R.rp_room(pos, 1400.0, 1_000_000, cfg, d)
     assert off["room"] == 0 and off["wait"] == 0 and "release" not in off        # 환율 여유만큼 모자란 것은 알림 대상이 아님
     parked = R.rp_room(pos, 1400.0, 700_000, cfg, d, have=300_000.0, stage="soon")   # 30만 원을 RP 에 넣어 둔 채 쓸 때가 다가옴
@@ -361,3 +361,20 @@ def test_account_rp_and_release_uses_what_is_really_there(monkeypatch):
     assert got["have"] == 270_000 and got["release"] == 270_000 and got["stage"] == "now"
     assert "release" not in go(730_000, 0.0)                      # RP 가 없으면 풀라고 하지 않는다
     assert "release" not in go(730_000, None)                     # 못 읽었으면 이번엔 쉼(다음 실행에 다시)
+
+
+def test_tqqq_keeps_fear_buy_money():
+    """12-18: TQQQ 칸은 칸 크기(현금+산 원가)의 25%를 원화로 남긴다 — 공포 매수 한도 20%보다 넉넉히."""
+    from datetime import date
+    from types import SimpleNamespace as N
+    import fa_real as R
+    import fabot_v2 as V
+    assert R.DIP_KEEP >= V.DIP_BUDGET
+    mk = lambda cash, cost: N(cash=cash, cost=cost, sleeve=N(currency="USD", rule="x", weight=.26))
+    m = 1.011 / .95
+    got = lambda p: R.rp_room({"TQQQ": p}, 1.0, 10_000, {"start_date": "2026-12-15", "monthly": 0}, date(2026, 12, 17), waiting=True)
+    assert got(mk(200.0, 0.0))["wait"] == round(150 * m)            # 아직 안 샀으면 현금의 75%
+    assert got(mk(200.0, 200.0))["wait"] == round(100 * m)          # 반쯤 샀으면 (200+200)×25% = 100 남김
+    assert got(mk(50.0, 400.0))["wait"] == 0                        # 남은 현금이 공포 매수 몫보다 적으면 묶지 않음
+    off = R.rp_room({"TQQQ": mk(200.0, 0.0)}, 1.0, 10_000, {"start_date": "2026-12-15", "monthly": 0}, date(2026, 12, 17))
+    assert off["wait"] == 0                                         # CAPE 가 안 막으면 TQQQ 몫은 늘 '곧 쓸 돈'
