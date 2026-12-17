@@ -335,3 +335,27 @@ def test_rp_waiting_is_conservative():
     assert not R.rp_waiting({"hot": True, "cape": 34.9, "line": 34.1})            # 기준선에 가까우면 미리 푼다
     assert not R.rp_waiting({"hot": False, "cape": 33.0, "line": 34.1})
     assert not R.rp_waiting({"hot": True, "cape": None, "line": None}) and not R.rp_waiting(None)
+
+
+def test_account_rp_and_release_uses_what_is_really_there(monkeypatch):
+    """12-17 인선: RP 를 샀는지 키움에서 확인한다."""
+    from datetime import date
+    from types import SimpleNamespace as N
+    import fa_real as R
+    import kiwoom_client as K
+    monkeypatch.setattr(K, "get_today_account_status", lambda mode: {"rp_evlt_amt": "000000270000"})
+    assert R.account_rp("real") == 270_000.0
+    monkeypatch.setattr(K, "get_today_account_status", lambda mode: {"rp_evlt_amt": "0"})
+    assert R.account_rp("real") == 0.0
+
+    def boom(mode):
+        raise RuntimeError("x")
+    monkeypatch.setattr(K, "get_today_account_status", boom)
+    assert R.account_rp("real") is None
+    pos = {"GOLD": N(cash=1_000_000.0, sleeve=N(currency="KRW", rule="gold", weight=1.0))}
+    cfg = {"start_date": "2026-12-15", "monthly": 0}
+    go = lambda bp, have: R.rp_room(pos, 1.0, bp, cfg, date(2026, 12, 17), have=have)
+    got = go(730_000, 270_000.0)
+    assert got["have"] == 270_000 and got["release"] == 270_000 and "270,000원을 오늘 장중에 풀어" in R.rp_alert(got)
+    assert "release" not in go(730_000, 0.0)                      # RP 가 없으면 풀라고 하지 않는다
+    assert go(730_000, None)["release"] == 270_000                # 못 읽었으면 예전처럼

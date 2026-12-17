@@ -103,7 +103,8 @@ def rp_waiting(cape: dict | None) -> bool:
     return bool(c.get("hot") and c.get("cape") and c.get("line") and c["cape"] > c["line"] * (1 + WAIT_MARGIN))
 
 
-def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False) -> dict:
+def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False,
+            have: float | None = None) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -119,10 +120,11 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     need -= wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
-           "wait": round(wait)}
+           "wait": round(wait), "have": round(have) if have is not None else None}
     # 쉬던 돈을 쓸 때가 됐는데 계좌 원화가 많이 모자라면(RP 에 들어가 있음) 풀어 달라고 알린다
     if not waiting and buying_power is not None and need_all - buying_power > .1 * need_all:
-        out["release"] = round(need_all - buying_power)
+        if have is None or have >= 1:   # RP 가 없다고 확인됐으면 풀 것이 없다(입금이 늦는 것일 뿐)
+            out["release"] = round(min(need_all - buying_power, have) if have else need_all - buying_power)
     nxt = today + timedelta(days=1)
     while not live_book._is_open(nxt):
         nxt += timedelta(days=1)
@@ -200,7 +202,7 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
             print(f"(RP 계산: 쉬는 돈 확인 실패 {why(exc)})")
     out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
-           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting)}
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"))}
     w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
     if w_usd > 0:
         rate: dict = {}
@@ -249,6 +251,16 @@ def account_cash(mode: str) -> dict:
     return out
 
 
+def account_rp(mode: str) -> float | None:
+    """12-17 인선("RP를 사게 되면 샀는지 확인하고 넣어줘요"): 키움 계좌의 RP 평가금액. 못 읽으면 None(0 과 다름)."""
+    import kiwoom_client as K
+    try:
+        return _amt(K.get_today_account_status(mode=mode).get("rp_evlt_amt"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"(RP 잔고 조회 실패: {why(exc)})")
+        return None
+
+
 def send_book(book: dict) -> bool:
     key = os.environ.get("FA_INTERNAL_KEY", "").strip()
     if not key:
@@ -265,6 +277,9 @@ def rp_alert(rp: dict) -> str | None:
     nd = rp.get("next_deposit")
     if not nd:
         if rp.get("release"):
+            if rp.get("have"):
+                return (f"• FA가 곧 살 수 있는 때가 됐어요. 키움에 넣어 두신 RP {rp['have']:,}원 중 "
+                        f"약 {rp['release']:,}원을 오늘 장중에 풀어 주세요")
             return (f"• FA가 곧 살 수 있는 때가 됐는데 계좌 원화가 약 {rp['release']:,}원 모자라요. "
                     "RP에 넣어 두셨다면 오늘 장중에 풀어 주세요")
         return None
@@ -418,13 +433,14 @@ def main(argv: list[str] | None = None) -> int:
     text = summary(buf.getvalue(), label, names, preview)
     rp = None
     try:   # 12-15 인선: 실전투자 탭(장부)과 RP 잡는 양 — 실패해도 매매에는 영향 없음
-        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), account_cash(mode))
+        book = book_snapshot(M, cfg["universe"], acct.get("buying_power"), {**account_cash(mode), "rp": account_rp(mode)})
         rp = book["rp"]
         if rp.get("room") is not None:
             # 12-16 인선: 실행 기록의 금액은 가리지 않는다(실제로 굴리는 것을 공개해 증명). 열쇠·계좌번호는 계속 찍지 않는다
             print(f"-> {label} RP로 넣어 둘 수 있는 돈 {rp['room']:,}원 (계좌 원화 {rp['buying_power']:,} − FA가 곧 쓸 돈 {rp['need']:,})")
         ac = book.get("acct") or {}
         print(f"(계좌 잔고 읽기: 원화 {'됨' if ac.get('krw') is not None else '안 됨'} · 달러 {'됨' if ac.get('usd') is not None else '안 됨'})")
+        print("(RP 잔고 읽기: 안 됨)" if ac.get("rp") is None else f"-> {label} 키움 계좌의 RP {ac['rp']:,.0f}원")
         print(f"(실전 장부 보내기: {'됨' if send_book(book) else '안 됨'})")
     except Exception as exc:  # noqa: BLE001
         print(f"(실전 장부 만들기 실패: {why(exc)})")

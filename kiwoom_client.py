@@ -359,6 +359,11 @@ def get_domestic_cash_balance(mode: str = "demo", cred: Credential | None = None
     return _post_readonly(mode, "domestic", "kt00001", "/api/dostk/acnt", {"qry_tp": "2"}, cred=cred)
 
 
+def get_today_account_status(mode: str = "demo", cred: Credential | None = None) -> dict:
+    """계좌별당일현황요청(kt00017) — RP평가금액(rp_evlt_amt)이 여기에만 따로 나온다(2026-12-17)."""
+    return _post_readonly(mode, "domestic", "kt00017", "/api/dostk/acnt", {}, cred=cred)
+
+
 def get_domestic_holdings(mode: str = "demo", cred: Credential | None = None) -> dict:
     """계좌평가잔고내역요청(kt00018)."""
     return _post_readonly(
