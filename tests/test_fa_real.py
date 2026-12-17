@@ -308,3 +308,30 @@ def test_domestic_buy_does_not_duplicate_after_relay_error(monkeypatch):
     p = V._domestic_buy(N(code="411060", key="GOLD", ledger="ACE KRX금현물(411060)"), 46_000, 20, False, "시험")
     V.kr_settle([p])
     assert sent == [] and [x["quantity"] for x in logged] == [2]
+
+
+def test_rp_room_counts_only_truly_idle_money():
+    """12-17: CAPE 가 막는 동안 QLD·QQQM 몫만 RP 가능. TQQQ 는 막혀 있어도 공포 매수를 하니 묶지 않는다."""
+    from datetime import date
+    from types import SimpleNamespace as N
+    import fa_real as R
+    mk = lambda cash, cur, w, rule="x": N(cash=cash, sleeve=N(currency=cur, rule=rule, weight=w))
+    pos = {"TQQQ": mk(200.0, "USD", .26), "QLD": mk(200.0, "USD", .26), "QQQ": mk(50.0, "USD", .06), "GOLD": mk(350_000.0, "KRW", .42)}
+    cfg = {"start_date": "2026-12-15", "monthly": 1_000_000}
+    d, m = date(2026, 12, 17), 1.011 / .95
+    out = R.rp_room(pos, 1400.0, 1_000_000, cfg, d, waiting=True)
+    assert out["wait"] == round(250 * 1400 * m) and out["need"] == round(350_000 + 200 * 1400 * m)
+    assert out["room"] == round(1_000_000 - 350_000 - 200 * 1400 * m - R.DEPOSIT_BUFFER) and "release" not in out
+    off = R.rp_room(pos, 1400.0, 1_000_000, cfg, d)
+    assert off["room"] == 0 and off["wait"] == 0 and "release" not in off        # 환율 여유만큼 모자란 것은 알림 대상이 아님
+    parked = R.rp_room(pos, 1400.0, 700_000, cfg, d)                              # 30만 원을 RP 에 넣어 둔 채 쓸 때가 됨
+    assert parked["release"] > 0 and "풀어 주세요" in R.rp_alert(parked)
+    assert R.rp_alert(R.rp_room(pos, 1400.0, 700_000, cfg, d, waiting=True)) is None
+
+
+def test_rp_waiting_is_conservative():
+    import fa_real as R
+    assert R.rp_waiting({"hot": True, "cape": 36.1, "line": 34.1})
+    assert not R.rp_waiting({"hot": True, "cape": 34.9, "line": 34.1})            # 기준선에 가까우면 미리 푼다
+    assert not R.rp_waiting({"hot": False, "cape": 33.0, "line": 34.1})
+    assert not R.rp_waiting({"hot": True, "cape": None, "line": None}) and not R.rp_waiting(None)
