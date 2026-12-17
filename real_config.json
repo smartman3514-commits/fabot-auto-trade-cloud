@@ -5,7 +5,7 @@
   "note": "2026-12-15 인선 결정: FA 투자 여정에서 설문하고 고른 구성을 인선 본인 키움 실계좌(실전 전용)로 넘긴다. 매달 100만 원 적립식. 상품은 FA 투자 여정과 똑같이 미국 ETF + 원화 칸(universe us, 기본), 국내 상장 ETF만(universe kr)도 고를 수 있다 — 고르는 곳은 FA 투자 여정 '실전으로 넘기기'. 구성·금액·시작일은 매 실행마다 FA 투자 여정 /api/internal/live-plan 에서 읽는다(이 파일에는 계좌·승인만). 원화로 미국 ETF를 사는 것은 키움 글로벌 통합증거금(결제일 자동환전)에 맡긴다.",
   "approval": {
     "required": true,
-    "approved": false,
+    "approved": true,
     "by": null,
     "at": null,
     "scope": "모든 매매 — 평소 규칙 매매와 연말 비중 맞추기",
