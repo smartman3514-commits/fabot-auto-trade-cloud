@@ -983,6 +983,27 @@ def _overseas_sell(sl: Sleeve, qty: int, fg: float, dry_run: bool, note: str, ac
     print(f"매매기록 저장 완료: {account} sell {sl.ledger} {ch.filled_qty}주")
 
 
+def _kiwoom_rest(code: str, qty: int, filled: int, before: int) -> int:
+    """2026-12-17 실전 켠 날: 남은 수량을 다시 내기 전에 계좌에 물어본다 — 같은 주문이 두 번 나가지 않게.
+    중계(502)·정정 실패처럼 '실패로 보였지만 키움에는 들어간' 주문이 있을 수 있다.
+    이미 산 수량(보유 증가)과 아직 걸려 있는 매수 수량을 빼고, 못 물어보면 더 내지 않는다(덜 사는 쪽이 안전)."""
+    import time
+    import kiwoom_client as K
+    from fabot_kr import _holding_qty
+    try:
+        time.sleep(3)   # 방금 낸 주문이 조회에 잡힐 시간
+        wait = sum(int(float(r.get("oso_qty") or 0)) for r in K.get_domestic_unfilled_orders(stk_cd=code, mode=KIWOOM_MODE).get("oso", [])
+                   if "매도" not in str(r.get("io_tp_nm") or ""))
+        got = max(filled, _holding_qty(code) - before)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  남은 수량을 확인 못 해 더 주문하지 않음: {exc}")
+        return 0
+    rest = max(0, qty - got - wait)
+    if rest < qty - filled:
+        print(f"  이미 산 {got}주 · 걸려 있는 {wait}주를 빼고 {rest}주만 더 주문")
+    return rest
+
+
 def _domestic_buy(sl: Sleeve, amount: float, fg: float, dry_run: bool, note: str) -> dict | None:
     import kiwoom_client as K
     import fill_price
@@ -1008,8 +1029,8 @@ def _domestic_buy(sl: Sleeve, amount: float, fg: float, dry_run: bool, note: str
             ch.run()
         except RuntimeError as exc:   # 정정·취소 실패로 멈춰도 마지막 정산에서 보유 수량으로 다시 센다
             print(f"  호가 추격 중단: {exc}")
-    if ch.filled_qty < qty:
-        rest = qty - ch.filled_qty
+    rest = _kiwoom_rest(sl.code, qty, ch.filled_qty, before) if ch.filled_qty < qty else 0
+    if rest > 0:
         px = kr_auction_price(max(ref, int(K.abs_price(K.get_domestic_orderbook(sl.code, mode=KIWOOM_MODE).get("sel_fpr_bid", "0") or "0"))), "buy")
         r = K.place_domestic_order(sl.code, "buy", rest, price=px, mode=KIWOOM_MODE)
         if r.get("return_code") == 0:
