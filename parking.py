@@ -354,7 +354,7 @@ def execute(side: str, qty: int, account: str, mode: str, say, note: str) -> int
 #  - 실전은 달러 칸도 원화로 산다(통합증거금). 모의는 원화 칸·달러 칸 돈이 따로 있어 통화별로 센다(원화 → 머니마켓, 달러 → SGOV).
 #  - 한투 모의 계좌엔 전략 밖 원화(약 4.85억)도 있어 '쓸 수 있는 돈'은 계좌 잔고가 아니라 장부 칸 현금 − 이미 맡긴 돈(산 값).
 # 맡긴 돈은 실제 시세로 벌고, 추정 이자(estimate_interest)는 맡기지 않은 나머지 현금에만 붙는다(이중 계산 없음).
-KIS_USD_EXCG = "AMEX"          # SGOV(NYSE Arca) — 한투는 NYSE Arca 를 AMEX 로 다룬다(QLD·SCHD 와 같음)
+KIS_USD_EXCG = "NYSE"          # SGOV — 한투에서는 NYSE 로 잡힌다(12-18 실측: AMEX·NASD 는 값 없음, QLD·SCHD 의 AMEX 와 다름)
 MOCK_KIWOOM_MODE = "demo"
 
 
@@ -441,12 +441,11 @@ def run_mock(broker: str, live: bool, now: datetime | None = None, market: str |
         ob = O._get_asking_price(USD_CODE, KIS_USD_EXCG)
         ask, bid = float(ob.get("pask1") or 0), float(ob.get("pbid1") or 0)
         if not live:   # 미리보기: 장이 닫혀 호가가 0이어도 종목 코드·거래소가 맞는지 마지막 값으로 본다
-            for ex in ("AMEX", "NYSE", "NASD"):
-                V.KIS_EXCG[USD_CODE] = ex
-                try:
-                    print(f"(SGOV 한투 조회 {ex}: 마지막 값 ${M.kis_us_price(USD_CODE):,.2f} · 보유 {held}주)")
-                except Exception as exc:  # noqa: BLE001
-                    print(f"(SGOV 한투 조회 {ex} 안 됨: {fa_real.why(exc)})")
+            V.KIS_EXCG.setdefault(USD_CODE, KIS_USD_EXCG)
+            try:
+                print(f"(SGOV 한투 조회: 마지막 값 ${M.kis_us_price(USD_CODE):,.2f} · 보유 {held}주)")
+            except Exception as exc:  # noqa: BLE001
+                print(f"(SGOV 한투 조회 안 됨: {fa_real.why(exc)})")
         be = breakeven_days(FEE_GUESS, sgov_yield())
         side, n, note = decide_usd(usd, room["need"], over, ask or bid, held, be, today)
         print(f"(쉬는 달러 {acct}: 장부 달러 ${usd:,.2f} · 곧 쓸 돈 ${room['need']:,} · 쉬는 몫 ${room['wait']:,} · 1주 값이 모자라 쉬는 몫 ${room.get('lot_wait', 0):,}"
