@@ -344,3 +344,193 @@ def execute(side: str, qty: int, account: str, mode: str, say, note: str) -> int
     print(f"매매기록 저장 완료: {account} {side} {NAME} {n}주")
     say(f"{NAME} {n}주를 {'샀어요' if side == 'buy' else '팔았어요'} (1주 {px:,.0f}원, 약 {n * px:,.0f}원) — 이자 받으며 기다리는 돈")
     return n
+
+
+# ── FA System 모의 두 계좌(한투 v2 · 키움 국내포트) ─────────────────────────────
+# 2026-12-18 인선("FA system도 같은 방식 적용해주고, 일관되게 하나로 통일해 줘요" → "모의도 실전처럼 실제 매매"):
+# 무엇이 쉬는 돈인지(fa_real.rp_room — CAPE 로 기다리는 칸 · TQQQ 공포 매수 25% 남김 · 금 칸 다음 차례 · 1주 값이 모자란 칸)와
+# 언제 사고파는지(decide · decide_usd)는 실전과 같은 함수를 그대로 쓰고, 주문만 그 계좌의 증권사로 낸다.
+# 다른 점 두 가지(계좌 구조가 달라서):
+#  - 실전은 달러 칸도 원화로 산다(통합증거금). 모의는 원화 칸·달러 칸 돈이 따로 있어 통화별로 센다(원화 → 머니마켓, 달러 → SGOV).
+#  - 한투 모의 계좌엔 전략 밖 원화(약 4.85억)도 있어 '쓸 수 있는 돈'은 계좌 잔고가 아니라 장부 칸 현금 − 이미 맡긴 돈(산 값).
+# 맡긴 돈은 실제 시세로 벌고, 추정 이자(estimate_interest)는 맡기지 않은 나머지 현금에만 붙는다(이중 계산 없음).
+KIS_USD_EXCG = "AMEX"          # SGOV(NYSE Arca) — 한투는 NYSE Arca 를 AMEX 로 다룬다(QLD·SCHD 와 같음)
+MOCK_KIWOOM_MODE = "demo"
+
+
+def _mock_engine(broker: str):
+    if broker == "kis":
+        import fabot_v2 as M
+        cfg, trades = M.resolve_capital(M.load_config()), M.fetch_v2_trades()
+        return M, M.V2_ACCOUNT, cfg, trades
+    import fabot_kr as M
+    return M, M.ACCOUNT, M.load_config(), M.fetch_trades()
+
+
+def mock_pool(pos: dict, cfg: dict, trades: list[dict], currency: str, today: date, waiting: bool, prices: dict) -> tuple[float, dict, dict]:
+    """한 통화의 (쓸 수 있는 돈, 쉬는 돈 계산, 맡긴 것 장부). 실전과 같은 fa_real.rp_room 을 그 통화 칸에만 돌린다."""
+    import fa_real
+    name = USD_NAME if currency == "USD" else NAME
+    book = ledger(trades, name)
+    sub = {k: p for k, p in pos.items() if p.sleeve.currency == currency}
+    cash = sum(p.cash for p in sub.values()) - book["cost"] + book["realized"]   # 장부 칸 현금 − 맡긴 돈 + 맡겨서 번 돈
+    room = fa_real.rp_room(sub, 1.0, cash, cfg, today, waiting, prices=prices,
+                           usd_mult=1 + US_MARGIN if currency == "USD" else 1.0)
+    return cash, room, book
+
+
+def _kis_mm_held() -> int:
+    import live_order_executor as L
+    return int((L.get_holding(CODE) or {}).get("qty", 0))
+
+
+def _kis_sgov_held() -> int:
+    import overseas_order_executor as O
+    return int((O.get_overseas_holding(USD_CODE, KIS_USD_EXCG) or {}).get("qty", 0))
+
+
+def run_mock(broker: str, live: bool, now: datetime | None = None, market: str | None = None) -> int:
+    """FA System 모의 계좌 한 번. broker = kis(한투 v2) | kiwoom(키움 국내포트). 실제로 사거나 판 주 수."""
+    import fa_real
+    import fabot_v2 as V
+    import live_book
+    now = now or datetime.now(KST)
+    M, acct, cfg, trades = _mock_engine(broker)
+    say = lambda s: print(f"-> {acct} {s}")
+    kr = market == "kr" if market else in_window(now) and live_book._is_open(now.date())
+    us = broker == "kis" and (market == "us" if market else in_us_window(now))
+    if not (kr or us):
+        print(f"(쉬는 돈 {acct}: 낮 실행 시간이 아님 {now:%m-%d %H:%M} — 주문 안 함)")
+        return 0
+    pos = M.build_ledger(cfg, trades)
+    cape = V.cape_block()
+    over, waiting, prices = over_line(cape), fa_real.rp_waiting(cape), fa_real.lot_prices(M)
+    today = now.date()
+    done = 0
+    if kr:
+        cash, room, book = mock_pool(pos, cfg, trades, "KRW", today, waiting, prices)
+        held = _kis_mm_held() if broker == "kis" else holding_qty(MOCK_KIWOOM_MODE)
+        if held != book["qty"]:
+            say(f"{NAME} 계좌 {held}주와 장부 {book['qty']:.0f}주가 달라 주문을 멈춤 — 확인이 필요해요")
+            return done
+        if broker == "kis":
+            import live_order_executor as L
+            ask = int(float(L._get_asking_price(CODE).get("askp1") or 0))
+        else:
+            import kiwoom_client as K
+            from auto_trade_loop_kiwoom import abs_price
+            ask = int(abs_price(K.get_domestic_orderbook(CODE, mode=MOCK_KIWOOM_MODE).get("sel_fpr_bid") or "0"))
+        always = room.get("gold_wait", 0) + room.get("lot_wait", 0)
+        side, n, note = decide(cash, room["need"], room["need"] + room["wait"], over, float(ask), held, today, always=always)
+        print(f"(쉬는 돈 {acct}: 장부 원화 {cash:,.0f} · 곧 쓸 돈 {room['need']:,} · 쉬는 몫 {room['wait']:,} · 금 칸 쉬는 몫 {room.get('gold_wait', 0):,}"
+              f" · 1주 값이 모자라 쉬는 몫 {room.get('lot_wait', 0):,} · {NAME} {held}주 · 1주 {ask:,}원 → {side} {n}주, {note})")
+        if side != "hold" and n >= 1:
+            if not live:
+                print(f"(미리보기라 주문하지 않음: {side} {n}주)")
+            elif broker == "kis":
+                done += execute_kis(side, n, acct, say, note)
+            else:
+                done += execute(side, n, acct, MOCK_KIWOOM_MODE, say, note)
+    if us:
+        import overseas_order_executor as O
+        usd, room, book = mock_pool(pos, cfg, trades, "USD", today, waiting, prices)
+        held = _kis_sgov_held()
+        if held != book["qty"]:
+            say(f"{USD_NAME} 계좌 {held}주와 장부 {book['qty']:.0f}주가 달라 주문을 멈춤 — 확인이 필요해요")
+            return done
+        ob = O._get_asking_price(USD_CODE, KIS_USD_EXCG)
+        ask, bid = float(ob.get("pask1") or 0), float(ob.get("pbid1") or 0)
+        be = breakeven_days(FEE_GUESS, sgov_yield())
+        side, n, note = decide_usd(usd, room["need"], over, ask or bid, held, be, today)
+        print(f"(쉬는 달러 {acct}: 장부 달러 ${usd:,.2f} · 곧 쓸 돈 ${room['need']:,} · 쉬는 몫 ${room['wait']:,} · 1주 값이 모자라 쉬는 몫 ${room.get('lot_wait', 0):,}"
+              f" · {USD_NAME} {held}주 · 1주 ${ask or bid:,.2f} → {side} {n}주, {note})")
+        if side != "hold" and n >= 1:
+            if not live:
+                print(f"(미리보기라 주문하지 않음: {side} {n}주)")
+            else:
+                done += execute_kis_us(side, n, acct, say, note)
+    return done
+
+
+def _count_fill(ch, qty: int, side: str, before: int, held, err) -> int:
+    import time
+    n = 0
+    for _ in range(6):
+        time.sleep(3)
+        n = min(qty, max(0, (held() - before) * (1 if side == "buy" else -1)))
+        if n >= max(ch.filled_qty, 1) and err is None:
+            break
+    return n
+
+
+def execute_kis(side: str, qty: int, account: str, say, note: str) -> int:
+    """한투(모의) 국내 — 호가 추격(남으면 취소) 뒤 '계좌 수량이 실제로 바뀐 만큼'만 기록."""
+    import asyncio
+    import fill_price
+    import live_order_executor as L
+    from cooldown import log_trade
+    before = _kis_mm_held()
+    ch = L.ChaseOrder(CODE, side, qty, max_reprices=10, max_seconds=90.0)
+    err = None
+    try:
+        asyncio.run(ch.run())
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    n = _count_fill(ch, qty, side, before, _kis_mm_held, err)
+    if n <= 0:
+        return _failed(NAME, err, say)
+    nos = getattr(ch, "order_nos", None) or ([ch.order["odno"]] if ch.order else [])
+    px = fill_price.safe(fill_price.kis_domestic, CODE, nos) or float((ch.order or {}).get("price") or 0)
+    log_trade(ticker=NAME, action=side, quantity=n, price=round(px, 4), memo=f"쉬는 돈 자동 운용 — {note}", account=account)
+    print(f"매매기록 저장 완료: {account} {side} {NAME} {n}주")
+    say(f"{NAME} {n}주를 {'샀어요' if side == 'buy' else '팔았어요'} (1주 {px:,.0f}원, 약 {n * px:,.0f}원) — 이자 받으며 기다리는 돈")
+    return n
+
+
+def execute_kis_us(side: str, qty: int, account: str, say, note: str) -> int:
+    """한투(모의) 해외 SGOV."""
+    import fill_price
+    import overseas_order_executor as O
+    from cooldown import log_trade
+    hold = lambda: O.get_overseas_holding(USD_CODE, KIS_USD_EXCG)
+    h0 = hold()
+    before = int((h0 or {}).get("qty", 0))
+    ch = O.OverseasChaseOrder(USD_CODE, KIS_USD_EXCG, side, qty, max_reprices=10, max_seconds=120.0, poll_interval=3.0)
+    err = None
+    try:
+        ch.run()
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    n = _count_fill(ch, qty, side, before, _kis_sgov_held, err)
+    if n <= 0:
+        return _failed(USD_NAME, err, say)
+    nos = getattr(ch, "order_nos", None) or ([ch.order["odno"]] if ch.order else [])
+    px = (fill_price.safe(fill_price.kis_overseas, USD_CODE, KIS_USD_EXCG, nos)
+          or (fill_price.safe(fill_price.from_holding_delta, h0, hold(), n) if side == "buy" else None)
+          or float((ch.order or {}).get("price") or 0))
+    log_trade(ticker=USD_NAME, action=side, quantity=n, price=round(px, 4), memo=f"쉬는 달러 자동 운용 — {note}", account=account)
+    print(f"매매기록 저장 완료: {account} {side} {USD_NAME} {n}주")
+    say(f"{USD_NAME} {n}주를 {'샀어요' if side == 'buy' else '팔았어요'} (1주 ${px:,.2f}, 약 ${n * px:,.2f}) — 이자 받으며 기다리는 달러")
+    return n
+
+
+def main(argv: list[str] | None = None) -> int:
+    """FA System 모의 계좌 낮 실행: python parking.py --mock kis|kiwoom [--live] [--market kr|us]"""
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mock", choices=["kis", "kiwoom"], required=True)
+    ap.add_argument("--live", action="store_true", help="주문을 낸다(없으면 미리보기)")
+    ap.add_argument("--market", choices=["kr", "us"], help="실행 시간과 상관없이 이 시장으로 계산(미리보기용)")
+    a = ap.parse_args(argv)
+    try:
+        run_mock(a.mock, a.live and not a.market, market=a.market)
+    except Exception as exc:  # noqa: BLE001
+        print(f"-> {a.mock} 쉬는 돈 오류로 중단 — {type(exc).__name__}: {exc}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())

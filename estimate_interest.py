@@ -64,12 +64,16 @@ def _days(start: date, end: date) -> list[date]:
 
 
 def _cash_series(build, cfg: dict, trades: list[dict], days: list[date], currency: str | None) -> dict[date, float]:
-    """그날 끝(그날 매매까지 반영)의 장부 현금. currency 가 None 이면 모든 칸."""
+    """그날 끝(그날 매매까지 반영)의 장부 현금. currency 가 None 이면 모든 칸.
+    12-18: 쉬는 돈을 머니마켓 ETF·SGOV 에 맡긴 만큼(맡긴 값 − 맡겨서 번 돈)은 현금이 아니다 — 실제 시세로 벌고 있으니 이자에서 뺀다."""
+    import parking
+    names = [n for cur, n in (("KRW", parking.NAME), ("USD", parking.USD_NAME)) if currency in (None, cur)]
     out = {}
     for d in days:
         upto = [t for t in trades if t["trade_date"] <= d.isoformat()]
         pos = build(cfg, upto)
-        out[d] = max(0.0, sum(p.cash for p in pos.values() if currency is None or p.sleeve.currency == currency))
+        parked = sum(parking.ledger(upto, n)["cost"] - parking.ledger(upto, n)["realized"] for n in names)
+        out[d] = max(0.0, sum(p.cash for p in pos.values() if currency is None or p.sleeve.currency == currency) - parked)
     return out
 
 

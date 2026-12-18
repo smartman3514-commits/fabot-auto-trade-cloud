@@ -163,3 +163,31 @@ def test_gold_idle_money_is_parked_even_near_the_line():
     assert P.decide(1_000_000, 300_000, 500_000, .02, PX, 0, D, always=300_000)[:2] == ("buy", 4)    # CAPE 풀려도 금 몫은 맡김
     assert P.decide(400_000, 300_000, 500_000, .02, PX, 3, D, always=300_000)[:2] == ("sell", 2)     # 풀리면 쓸 돈은 먼저 채움
     assert P.decide(100_000, 100_000, 100_000, .20, PX, 5, date(2027, 12, 29), always=300_000)[:2] == ("sell", 4)   # 연말엔 금 몫까지 현금으로
+
+
+def test_mock_accounts_use_the_same_idle_rules_per_currency():
+    """12-18 인선("FA system도 같은 방식 … 하나로 통일" → 모의도 실전처럼): 모의 계좌는 통화별로 같은 rp_room 을 돌린다.
+    쓸 수 있는 돈 = 장부 칸 현금 − 이미 맡긴 돈 + 맡겨서 번 돈(한투 계좌의 전략 밖 원화는 쓰지 않는다)."""
+    from types import SimpleNamespace as N
+    import parking as P
+    sl = lambda cur, rule="curve", w=.26: N(currency=cur, rule=rule, weight=w)
+    cfg = {"start_date": "2026-11-10", "monthly": 0}
+    d = date(2026, 12, 18)
+    # 국내 ETF 구성(키움 국내포트): TQ·QL·QQ 가 CAPE 로 기다리면 TQ 는 공포 매수 몫 25%만 남기고 쉼
+    pos = {"TQ": N(cash=100_000_000.0, cost=0.0, sleeve=sl("KRW")), "QL": N(cash=50_000_000.0, sleeve=sl("KRW")),
+           "QQ": N(cash=10_000_000.0, sleeve=sl("KRW")), "CCD": N(cash=1_000_000.0, sleeve=sl("KRW", "peace", .01))}
+    trades = [{"ticker": P.NAME, "action": "buy", "quantity": 100, "price": 100_000, "trade_date": "2026-12-17"}]
+    cash, room, book = P.mock_pool(pos, cfg, trades, "KRW", d, True, {"CCD": 9_000.0})
+    assert cash == 161_000_000 - 10_000_000
+    assert room["wait"] == 75_000_000 + 50_000_000 + 10_000_000
+    # 곧 쓸 돈 = TQ 공포 매수 몫 2,500만 + 커버드콜 100만(10% = 10만 ≥ 1주라 1주 못 사는 칸 아님)
+    assert room["need"] == 26_000_000 and room["lot_wait"] == 0
+    side, n, _ = P.decide(cash, room["need"], room["need"] + room["wait"], .10, 102_000.0, int(book["qty"]), d)
+    assert side == "buy" and n == (151_000_000 - 26_000_000 - 520_000) // 102_000
+    # 한투 v2 달러 칸: 원화 칸은 빼고 달러만, 통합증거금(÷0.95)은 없다
+    pos = {"QLD": N(cash=20_000.0, sleeve=sl("USD")), "SCHD": N(cash=1_000.0, sleeve=sl("USD", "dca", .03)),
+           "CC_NAS": N(cash=5_000_000.0, sleeve=sl("KRW", "peace", .01))}
+    usd, room, _ = P.mock_pool(pos, cfg, [], "USD", d, True, {"SCHD": 33.0})
+    assert usd == 21_000 and room["wait"] == round(20_000 * 1.011) and room["need"] == round(1_000 * 1.011)
+    # CAPE 를 못 읽으면(기다리지 않음) 다 곧 쓸 돈
+    assert P.mock_pool(pos, cfg, [], "USD", d, False, {})[1]["wait"] == 0
