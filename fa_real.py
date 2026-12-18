@@ -98,6 +98,7 @@ WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸
 # 그런데 공포 매수는 한 번의 하락에 칸의 20%(DIP_BUDGET)까지만 쓴다 — 그만큼(넉넉히 25%)만 원화로 남기고 나머지는 쉬는 돈.
 # 공포 매수는 밤(미국 마감)에 정해져 그날 낮에 머니마켓 ETF 를 팔 수 없으니, 남겨 둔 몫으로 바로 산다.
 DIP_KEEP = .25
+GOLD_LOOKAHEAD_DAYS = 3      # 금 칸 차례가 사흘 안에 풀리면 그 몫은 미리 원화로
 # 12-17 인선("돈을 쓰게 될 때 미리 알려 주면 팔면 되니까, 미리 알려 주는 시스템으로"): 1990~2026 실측(실러 CAPE × S&P500 일봉).
 # 막힘이 풀린 때마다 며칠 전에 이 선 안으로 들어왔나 — 3%: 25번 중 5번은 하루도 여유 없음 · 5%: 12번 모두 2거래일 이상(중간값 6.5일)
 WAIT_MARGIN = .05            # 기준선 5% 안: 미리 알림(soon) + 그때부터 '곧 쓸 돈'
@@ -135,9 +136,19 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     keep = lambda k, p: DIP_KEEP * (p.cash + (getattr(p, "cost", 0.0) or 0.0)) if k == "TQQQ" else 0.0   # 공포 매수 몫
     need_all, wait = need, sum(max(0.0, p.cash - keep(k, p)) for k, p in idle.items() if p.cash > 0) * fx * usd_mult
     need -= wait
+    # 12-18 인선("금 칸도 만들어줘요"): 금 칸은 차례(매달 1/6)로 풀린 몫만 살 수 있다 — 사흘 뒤까지 풀릴 몫만 남기고 나머지는
+    # CAPE 와 상관없이 늘 쉬는 돈(gold_wait). 돈이 풀리는 날 낮 실행이 '곧 쓸 돈'이 늘어난 만큼 판다.
+    gold_wait = 0.0
+    g = pos.get("GOLD")
+    if g is not None and getattr(g, "capital", None) is not None and g.cash > 0:
+        import fabot_v2 as V
+        gstart = date.fromisoformat(cfg.get("gold_start") or cfg["start_date"])
+        gold_wait = max(0.0, g.cash - V.gold_unlocked(g, gstart, today + timedelta(days=GOLD_LOOKAHEAD_DAYS)))
+        need -= gold_wait
+        need_all -= gold_wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
-           "wait": round(wait), "have": round(have) if have is not None else None}
+           "wait": round(wait), "gold_wait": round(gold_wait), "have": round(have) if have is not None else None}
     # 쉬던 돈을 쓸 때가 다가오는데 그 돈이 RP 에 있으면 팔 금액을 보낸다 — 알림은 FA 투자 여정의 아침 8시 30분 텔레그램 한 곳에서만
     # parked = FA가 스스로 파는 머니마켓 ETF 금액 — 그만큼은 사람이 RP 를 안 팔아도 된다
     short = need_all - buying_power - parked if buying_power is not None else 0

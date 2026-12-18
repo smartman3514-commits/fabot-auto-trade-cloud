@@ -272,11 +272,24 @@ def absorb_into_gold(pos: dict[str, "Position"], currency: str, fixed: dict | No
         g.capital -= short; g.cash -= short
 
 
+def gold_slots(start: date, today: date) -> int:
+    months = (today.year - start.year) * 12 + today.month - start.month - (1 if today.day < start.day else 0)
+    return max(0, min(GOLD_SLOTS, months + 1))
+
+
+def gold_unlocked(p: "Position", start: date, today: date) -> float:
+    """그날 금 칸이 살 수 있는 돈(이평선과 상관없이 차례로 풀린 몫). 나머지 금 칸 현금은 그날까지 쓰이지 않는다
+    — 12-18 인선("노는 돈이 있어서는 안 돼요"): 쉬는 돈(parking)이 이 돈만 남기고 머니마켓 ETF 에 맡긴다. gold_plan 과 같은 셈."""
+    if (today - start).days >= GOLD_DEADLINE_DAYS or gold_slots(start, today) >= GOLD_SLOTS:
+        return max(0.0, p.cash)
+    spent = sum(q * px for _, q, px in p.buys)
+    return max(0.0, min(p.cash, p.capital * gold_slots(start, today) / GOLD_SLOTS - spent))
+
+
 def gold_plan(p: "Position", start: date, today: date, ma: dict | None, price: float, money=None) -> "Order":
     """금 칸 할 일 하나(buy 또는 hold). p.capital 은 금 칸 재원, 산 돈은 p.buys 로 센다(금 칸은 팔지 않는다)."""
     money = money or (lambda v: f"{v:,.0f}원")
-    months = (today.year - start.year) * 12 + today.month - start.month - (1 if today.day < start.day else 0)
-    slots = max(0, min(GOLD_SLOTS, months + 1))
+    slots = gold_slots(start, today)
     spent = sum(q * px for _, q, px in p.buys)
     if p.cash < price:
         return Order("GOLD", "hold", 0, None, f"금 칸 다 삼(남은 돈 {money(p.cash)})")
