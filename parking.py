@@ -1,8 +1,8 @@
 """쉬는 돈 자동 운용 — TIGER 머니마켓액티브(0043B0) (2026-12-17 인선: "RP가 자동화되면 좋은데" → "tiger로 해줘요, 머지하고요").
 
 RP 는 키움 API 로 주문할 수 없어서, 주식처럼 주문되는 머니마켓 ETF 로 대신한다. 실전(미국 ETF 구성)에서만 쓴다.
-- 쉬는 돈 = CAPE 가 막는 동안 사지 않는 QLD·QQQM 몫 + TQQQ 몫 중 공포 매수용 25%를 뺀 나머지 + 금 칸 중 아직 차례가 안 온 몫(12-18, fa_real.rp_room).
-  배당·커버드콜 몫은 작고 곧 쓸 수 있어 건드리지 않는다.
+- 쉬는 돈 = CAPE 가 막는 동안 사지 않는 QLD·QQQM 몫 + TQQQ 몫 중 공포 매수용 25%를 뺀 나머지 + 금 칸 중 아직 차례가 안 온 몫(12-18, fa_real.rp_room)
+  + 칸 돈이 1주 값에 못 미쳐 아직 못 사는 칸(작은 계좌의 SCHD·버크셔B·QQQM·커버드콜, 12-18 "1번 방법으로 해요").
 - 사기: 기준선보다 6% 넘게 위일 때만. 5~6% 에서는 보통 5일 안에 되팔게 돼 수수료(왕복 약 0.03% = 이자 3일치)를 못 건진다.
 - 팔기: 기준선 5% 안(1990~2026 실측: 쓰게 되기 2거래일 이상 전) · 또는 곧 쓸 돈이 모자랄 때 그만큼.
 - 낮(09:05~14:50)에 따로 돈다 — 마감 실행(15:19)은 금 주문만으로 시간이 빠듯하다. 여러 번 돌아도 할 일이 없으면 아무것도 안 한다.
@@ -45,7 +45,7 @@ def in_us_window(now: datetime) -> bool:
 def decide(cash: float, need_now: float, need_all: float, over: float | None, price: float, held: int, today: date,
            always: float = 0.0) -> tuple[str, int, str]:
     """(buy·sell·hold, 수량, 이유). need_now = 쉬는 칸을 뺀 '곧 쓸 돈', need_all = CAPE 가 풀리면 쓸 돈까지.
-    always = CAPE 와 상관없이 당분간 안 쓰는 돈(금 칸 다음 차례 몫, 12-18) — need_all 에 들어 있지 않다."""
+    always = CAPE 와 상관없이 당분간 안 쓰는 돈(금 칸 다음 차례 몫 · 1주 값이 모자란 칸, 12-18) — need_all 에 들어 있지 않다."""
     if over is None:
         return "hold", 0, "기준선을 못 읽어 그대로 둠"
     if price <= 0:
@@ -54,16 +54,16 @@ def decide(cash: float, need_now: float, need_all: float, over: float | None, pr
     if today.month == 12 and today.day >= 28:      # 연말 비중 맞추기 전에는 현금으로(금 칸 몫까지)
         n = min(held, max(0, math.ceil((need_all + always + buf - cash) / price)))
         return ("sell", n, "연말 비중 맞추기 전에 현금으로") if n else ("hold", 0, "쉬는 돈 없음")
-    rest = lambda: math.floor((cash - need_all - buf) / price) if always > 0 else 0   # 금 칸 쉬는 돈만큼 더 사기
+    rest = lambda: math.floor((cash - need_all - buf) / price) if always > 0 else 0   # 늘 쉬는 돈(금 칸·1주 못 사는 칸)만큼 더 사기
     if over <= SELL_OVER:
         n = min(held, max(0, math.ceil((need_all + buf - cash) / price)))
         if n:
             return "sell", n, "곧 쓸 수 있어 미리 팖"
-        return ("buy", rest(), "금 칸 쉬는 돈") if rest() >= 1 else ("hold", 0, "쉬는 돈 없음")
+        return ("buy", rest(), "금 칸·1주 못 사는 칸 쉬는 돈") if rest() >= 1 else ("hold", 0, "쉬는 돈 없음")
     if cash < need_now and held:
         return "sell", min(held, math.ceil((need_now + buf - cash) / price)), "곧 쓸 돈을 채움"
     if over <= BUY_OVER:
-        return ("buy", rest(), "금 칸 쉬는 돈") if rest() >= 1 else ("hold", 0, "쓸 때가 멀지 않아 새로 사지 않음")
+        return ("buy", rest(), "금 칸·1주 못 사는 칸 쉬는 돈") if rest() >= 1 else ("hold", 0, "쓸 때가 멀지 않아 새로 사지 않음")
     n = math.floor((cash - need_now - buf) / price)
     return ("buy", n, "쉬는 돈") if n >= 1 else ("hold", 0, "1주 살 만큼 남는 돈이 없음")
 
@@ -204,7 +204,7 @@ def run(M, mode: str, label: str, live: bool, cash: float | None, now: datetime 
     cfg = M.resolve_capital(M.load_config()); trades = M.fetch_v2_trades()
     pos = M.build_ledger(cfg, trades)
     cape = M.cape_block()
-    room = fa_real.rp_room(pos, float(cfg["fx"]), cash, cfg, now.date(), fa_real.rp_waiting(cape))
+    room = fa_real.rp_room(pos, float(cfg["fx"]), cash, cfg, now.date(), fa_real.rp_waiting(cape), prices=fa_real.lot_prices(M))
     held, booked = holding_qty(mode), ledger(trades)["qty"]
     if held != booked:
         say(f"{NAME} 계좌 {held}주와 장부 {booked:.0f}주가 달라 주문을 멈춤 — 확인이 필요해요")
@@ -212,8 +212,9 @@ def run(M, mode: str, label: str, live: bool, cash: float | None, now: datetime 
     ob = K.get_domestic_orderbook(CODE, mode=mode)
     ask, bid = (int(abs_price(ob.get(k) or "0")) for k in ("sel_fpr_bid", "buy_fpr_bid"))
     side, n, note = decide(cash, room["need"], room["need"] + room["wait"], over_line(cape), float(ask or bid), held, now.date(),
-                           always=room.get("gold_wait", 0))
+                           always=room.get("gold_wait", 0) + room.get("lot_wait", 0))
     print(f"(쉬는 돈: 계좌 원화 {cash:,.0f} · 곧 쓸 돈 {room['need']:,} · 쉬는 몫 {room['wait']:,} · 금 칸 쉬는 몫 {room.get('gold_wait', 0):,}"
+          f" · 1주 값이 모자라 쉬는 몫 {room.get('lot_wait', 0):,}"
           f" · {NAME} {held}주 · 1주 {ask or bid:,}원 → {side} {n}주, {note})")
     if side == "hold" or n < 1:
         return 0
@@ -259,7 +260,7 @@ def run_us(M, mode: str, label: str, live: bool, acct: dict, buying_power: float
         print(f"(쉬는 달러: ${usd:,.2f} — 살 만큼 없음)")
         return 0
     cape = M.cape_block()
-    room = fa_real.rp_room(M.build_ledger(cfg, trades), fx, krw, cfg, now.date(), fa_real.rp_waiting(cape))
+    room = fa_real.rp_room(M.build_ledger(cfg, trades), fx, krw, cfg, now.date(), fa_real.rp_waiting(cape), prices=fa_real.lot_prices(M))
     short = max(0.0, (room["need"] - krw) / fx)
     fee = us_fee_rate(rows)
     be = breakeven_days(fee if fee is not None else FEE_GUESS, sgov_yield())

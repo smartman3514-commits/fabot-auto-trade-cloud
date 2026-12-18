@@ -399,3 +399,26 @@ def test_gold_sleeve_keeps_only_the_unlocked_turn():
     assert near["gold_wait"] == 400_000
     # 예전 시험처럼 capital 이 없는 칸은 건드리지 않는다
     assert R.rp_room({"GOLD": N(cash=1.0, sleeve=N(currency="KRW", rule="gold", weight=.3))}, 1.0, 10, cfg, date(2026, 12, 18))["gold_wait"] == 0
+
+
+def test_sleeves_that_cannot_buy_one_share_are_parked():
+    """12-18 인선("1번 방법으로 해요"): 칸 돈이 1주 값에 못 미치면 그 돈도 늘 쉬는 돈(lot_wait). 1주 값이 차면 다시 '곧 쓸 돈'."""
+    from types import SimpleNamespace as N
+    import fa_real as R
+    sl = lambda cur, rule="dca": N(currency=cur, rule=rule, weight=.03)
+    cfg = {"start_date": "2026-12-15", "monthly": 0}
+    d = date(2026, 12, 18)
+    pos = {"SCHD": N(cash=21.0, sleeve=sl("USD")), "BRK": N(cash=21.0, sleeve=sl("USD")),
+           "CC_NAS": N(cash=50_000.0, sleeve=sl("KRW", "peace")), "QLD": N(cash=200.0, sleeve=sl("USD", "curve"))}
+    px = {"SCHD": 33.69, "BRK": 566.62, "CC_NAS": 9_015.0, "QLD": 74.78}
+    mult = 1.011 / .95
+    out = R.rp_room(pos, 1.0, 1_000_000, cfg, d, prices=px)
+    # SCHD·버크셔는 1주를 못 삼, 커버드콜은 남은 돈의 10%(5,000원) < 1주 → 쉼. QLD 는 1주를 살 수 있어 곧 쓸 돈
+    assert out["lot_wait"] == round(42 * mult + 50_000)
+    assert out["need"] == round(200 * mult)
+    # 1주 값의 90% 넘게 모이면(값이 10% 떨어지면 살 수 있으니) 다시 원화로 남긴다
+    pos["SCHD"].cash = 31.0
+    assert R.rp_room(pos, 1.0, 1_000_000, cfg, d, prices=px)["lot_wait"] == round(21 * mult + 50_000)
+    # 값을 못 읽으면 쉬게 하지 않는다(돈을 묶지 않는 쪽)
+    assert R.rp_room(pos, 1.0, 1_000_000, cfg, d)["lot_wait"] == 0
+    assert R.rp_room(pos, 1.0, 1_000_000, cfg, d, prices={"SCHD": 0})["lot_wait"] == 0
