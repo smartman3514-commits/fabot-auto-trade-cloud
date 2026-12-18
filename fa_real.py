@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -335,12 +336,23 @@ def send_book(book: dict) -> bool:
     key = os.environ.get("FA_INTERNAL_KEY", "").strip()
     if not key:
         return False
-    try:
-        r = requests.post(LIVE_PLAN_URL.replace("/live-plan", "/live-book"), json={"book": book}, headers={"x-fa-key": key}, timeout=40)
-        return r.ok
-    except requests.RequestException as exc:
-        print(f"(실전 장부 보내기 실패: {type(exc).__name__})")
-        return False
+    # 2026-12-18 11:20: ReadTimeout 으로 한 번 못 보냄 — 서버는 장부를 통째로 바꿔 끼우므로(같은 걸 두 번 보내도 같음) 한 번 더 보낸다
+    last = None
+    for k in range(2):
+        try:
+            r = requests.post(LIVE_PLAN_URL.replace("/live-plan", "/live-book"), json={"book": book},
+                              headers={"x-fa-key": key}, timeout=60)
+            if r.ok:
+                return True
+            last = f"HTTP {r.status_code}"
+            if r.status_code < 500:
+                break
+        except requests.RequestException as exc:
+            last = type(exc).__name__
+        if k == 0:
+            time.sleep(5)
+    print(f"(실전 장부 보내기 실패: {last})")
+    return False
 
 
 def account_check(mode: str) -> dict:

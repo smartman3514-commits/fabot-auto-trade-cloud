@@ -247,9 +247,27 @@ def _post_readonly(
             return _post(mode, market, api_id, path, body, cred=cred)
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
             last_error = exc
-            if attempt < retries:
-                time.sleep(2 * (attempt + 1))
+            wait = 2 * (attempt + 1)
+        except requests.exceptions.HTTPError as exc:
+            # 2026-12-18 실계좌: ka00001 이 키움 서버 500 으로 한 번 실패 — 5xx 는 서버 쪽 잠깐 오류라 다시 묻는다
+            if exc.response is None or exc.response.status_code < 500:
+                raise
+            last_error = exc
+            wait = 2 * (attempt + 1)
+        except RuntimeError as exc:
+            # 2026-12-18 실계좌 10:20: ust21160 '수도결제중입니다 .잠시후 다시 조회하세요.'(572070) — 키움이 다시 물으라고 한 경우만
+            if not _is_busy_settling(exc):
+                raise
+            last_error = exc
+            wait = 10 * (attempt + 1)
+        if attempt < retries:
+            time.sleep(wait)
     raise last_error
+
+
+def _is_busy_settling(exc: Exception) -> bool:
+    msg = str(exc)
+    return "572070" in msg or "잠시후 다시" in msg or "잠시 후 다시" in msg
 
 
 def abs_price(signed_value) -> float:
