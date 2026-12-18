@@ -154,3 +154,12 @@ def test_real_krw_never_counts_dollars():
     import fa_real
     assert fa_real.real_krw({"krw": 700_000}, 900_000) == 700_000
     assert fa_real.real_krw({"krw": None}, 900_000) is None
+
+
+def test_gold_idle_money_is_parked_even_near_the_line():
+    """12-18 인선("금 칸도"): 금 칸 다음 차례 몫(always)은 CAPE 와 상관없이 맡긴다. 그 몫이 없으면 예전과 같다."""
+    assert P.decide(1_000_000, 300_000, 500_000, .055, PX, 0, D, always=300_000)[:2] == ("buy", 4)   # 기준선 5~6%: 금 몫만
+    assert P.decide(1_000_000, 300_000, 500_000, .055, PX, 0, D)[0] == "hold"
+    assert P.decide(1_000_000, 300_000, 500_000, .02, PX, 0, D, always=300_000)[:2] == ("buy", 4)    # CAPE 풀려도 금 몫은 맡김
+    assert P.decide(400_000, 300_000, 500_000, .02, PX, 3, D, always=300_000)[:2] == ("sell", 2)     # 풀리면 쓸 돈은 먼저 채움
+    assert P.decide(100_000, 100_000, 100_000, .20, PX, 5, date(2027, 12, 29), always=300_000)[:2] == ("sell", 4)   # 연말엔 금 몫까지 현금으로

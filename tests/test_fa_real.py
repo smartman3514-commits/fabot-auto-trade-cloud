@@ -378,3 +378,24 @@ def test_tqqq_keeps_fear_buy_money():
     assert got(mk(50.0, 400.0))["wait"] == 0                        # 남은 현금이 공포 매수 몫보다 적으면 묶지 않음
     off = R.rp_room({"TQQQ": mk(200.0, 0.0)}, 1.0, 10_000, {"start_date": "2026-12-15", "monthly": 0}, date(2026, 12, 17))
     assert off["wait"] == 0                                         # CAPE 가 안 막으면 TQQQ 몫은 늘 '곧 쓸 돈'
+
+
+def test_gold_sleeve_keeps_only_the_unlocked_turn():
+    """12-18: 금 칸은 매달 1/6씩 풀린다 — 사흘 안에 풀릴 몫까지만 원화로, 나머지는 gold_wait."""
+    from datetime import date
+    from types import SimpleNamespace as N
+    import fa_real as R
+    import fabot_v2 as V
+    g = lambda cash, buys=(): N(cash=cash, capital=600_000.0, buys=list(buys), sleeve=N(currency="KRW", rule="gold", weight=.35))
+    start = date(2026, 12, 15)
+    assert V.gold_unlocked(g(600_000.0), start, date(2026, 12, 18)) == 100_000            # 1/6 차례
+    assert V.gold_unlocked(g(555_410.0, [(date(2026, 12, 17), 2, 22_295)]), start, date(2026, 12, 18)) == 100_000 - 44_590
+    assert V.gold_unlocked(g(600_000.0), start, date(2027, 1, 15)) == 200_000             # 다음 달 같은 날 2/6
+    assert V.gold_unlocked(g(600_000.0), start, date(2027, 12, 15)) == 600_000            # 1년 지나면 전부
+    cfg = {"start_date": "2026-12-15", "monthly": 0}
+    out = R.rp_room({"GOLD": g(600_000.0)}, 1.0, 1_000_000, cfg, date(2026, 12, 18))
+    assert out["gold_wait"] == 500_000 and out["need"] == 100_000
+    near = R.rp_room({"GOLD": g(600_000.0)}, 1.0, 1_000_000, cfg, date(2027, 1, 13))      # 사흘 뒤(1/15) 2/6 차례 → 미리 원화로
+    assert near["gold_wait"] == 400_000
+    # 예전 시험처럼 capital 이 없는 칸은 건드리지 않는다
+    assert R.rp_room({"GOLD": N(cash=1.0, sleeve=N(currency="KRW", rule="gold", weight=.3))}, 1.0, 10, cfg, date(2026, 12, 18))["gold_wait"] == 0
