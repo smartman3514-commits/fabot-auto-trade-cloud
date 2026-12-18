@@ -440,6 +440,12 @@ def run_mock(broker: str, live: bool, now: datetime | None = None, market: str |
             return done
         ob = O._get_asking_price(USD_CODE, KIS_USD_EXCG)
         ask, bid = float(ob.get("pask1") or 0), float(ob.get("pbid1") or 0)
+        if not live:   # 미리보기: 장이 닫혀 호가가 0이어도 종목 코드·거래소가 맞는지 마지막 값으로 본다
+            V.KIS_EXCG.setdefault(USD_CODE, KIS_USD_EXCG)
+            try:
+                print(f"(SGOV 한투 조회: 마지막 값 ${M.kis_us_price(USD_CODE):,.2f} · 보유 {held}주)")
+            except Exception as exc:  # noqa: BLE001
+                print(f"(SGOV 한투 조회 안 됨: {fa_real.why(exc)})")
         be = breakeven_days(FEE_GUESS, sgov_yield())
         side, n, note = decide_usd(usd, room["need"], over, ask or bid, held, be, today)
         print(f"(쉬는 달러 {acct}: 장부 달러 ${usd:,.2f} · 곧 쓸 돈 ${room['need']:,} · 쉬는 몫 ${room['wait']:,} · 1주 값이 모자라 쉬는 몫 ${room.get('lot_wait', 0):,}"
