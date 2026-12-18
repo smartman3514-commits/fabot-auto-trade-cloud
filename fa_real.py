@@ -106,6 +106,33 @@ WAIT_MARGIN = .05            # 기준선 5% 안: 미리 알림(soon) + 그때부
 NOW_MARGIN = .03             # 3% 안이거나 이미 풀림: 오늘 팔아 달라고(now)
 
 
+LOT_MARGIN = .90             # 쓸 수 있는 돈이 1주 값의 90%도 안 되는 칸만 쉬는 돈으로(값이 10% 넘게 떨어져야 1주를 살 수 있음)
+
+
+def can_spend(p) -> float:
+    """이 칸이 한 번에 쓸 수 있는 가장 큰 돈. 평시 커버드콜은 남은 돈의 10%(PEACE_FRAC)씩만 산다."""
+    import fabot_v2 as V
+    return p.cash * V.PEACE_FRAC if p.sleeve.rule == "peace" else p.cash
+
+
+def lot_prices(M) -> dict:
+    """칸마다 지금 1주 값(달러 칸은 달러, 원화 칸은 원). 못 읽은 칸은 빠진다 — 그 칸은 쉬는 돈으로 세지 않는다(돈을 묶지 않는 쪽)."""
+    import kiwoom_client as K
+    out = {}
+    for s in getattr(M, "SLEEVES", ()):     # 칸 목록이 없는 엔진(시험용 가짜 등)이면 빈 값
+        if s.rule in ("cash", "gold") or not s.code:
+            continue
+        try:
+            q = (K.get_overseas_quote(s.code, exchange=s.exchange, mode=M.KIWOOM_MODE) if s.currency == "USD"
+                 else K.get_domestic_quote(s.code, mode=M.KIWOOM_MODE))
+            px = K.abs_price(q.get("cur_prc") or 0)
+            if px > 0:
+                out[s.key] = px
+        except Exception as exc:  # noqa: BLE001
+            print(f"(1주 값 못 읽음 {s.key}: {why(exc)})")
+    return out
+
+
 def rp_waiting(cape: dict | None) -> bool:
     """QLD·QQQM 몫이 당분간 쉬는 중인가. CAPE 를 못 읽었으면(cape=None) 아니라고 본다 — 돈을 묶지 않는 쪽이 안전."""
     c = cape or {}
@@ -122,7 +149,7 @@ def rp_stage(cape: dict | None) -> str | None:
 
 
 def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False,
-            have: float | None = None, stage: str | None = None, parked: float = 0.0) -> dict:
+            have: float | None = None, stage: str | None = None, parked: float = 0.0, prices: dict | None = None) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -147,9 +174,21 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
         gold_wait = max(0.0, g.cash - V.gold_unlocked(g, gstart, today + timedelta(days=GOLD_LOOKAHEAD_DAYS)))
         need -= gold_wait
         need_all -= gold_wait
+    # 12-18 인선("1번 방법으로 해요"): 칸 돈이 1주 값에 못 미쳐 어떤 규칙으로도 못 사는 칸(작은 계좌의 SCHD·버크셔B·QQQM·커버드콜)은
+    # 1주 값이 찰 때까지 그 돈도 늘 쉬는 돈(lot_wait). 값이 10% 넘게 떨어져야 살 수 있을 때만 — 그 전에 원화로 돌아온다.
+    lot_wait = 0.0
+    for k, p in pos.items():
+        px = (prices or {}).get(k) or 0.0
+        if k in idle or p.sleeve.rule in ("cash", "gold") or p.cash <= 0 or px <= 0:
+            continue
+        if can_spend(p) < LOT_MARGIN * px:
+            lot_wait += p.cash * (fx * usd_mult if p.sleeve.currency == "USD" else 1.0)
+    need -= lot_wait
+    need_all -= lot_wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
            "room": max(0, round(buying_power - need - DEPOSIT_BUFFER)) if buying_power is not None else None,
-           "wait": round(wait), "gold_wait": round(gold_wait), "have": round(have) if have is not None else None}
+           "wait": round(wait), "gold_wait": round(gold_wait), "lot_wait": round(lot_wait),
+           "have": round(have) if have is not None else None}
     # 쉬던 돈을 쓸 때가 다가오는데 그 돈이 RP 에 있으면 팔 금액을 보낸다 — 알림은 FA 투자 여정의 아침 8시 30분 텔레그램 한 곳에서만
     # parked = FA가 스스로 파는 머니마켓 ETF 금액 — 그만큼은 사람이 RP 를 안 팔아도 된다
     short = need_all - buying_power - parked if buying_power is not None else 0
@@ -226,16 +265,17 @@ def book_snapshot(M, universe: str, buying_power: float | None, acct_cash: dict 
                    "action": t["action"], "qty": float(t["quantity"] or 0), "price": float(t["price"] or 0)})
     deps = live_book.deposits(cfg, today)
     park = parking.ledger(trades)
-    waiting, stage = False, None
+    waiting, stage, lots = False, None, {}
     if universe != "kr":
         try:
             cape = M.cape_block()
             waiting, stage = rp_waiting(cape), rp_stage(cape)
         except Exception as exc:  # noqa: BLE001 — 못 읽으면 RP 양만 작게(안전 쪽)
             print(f"(RP 계산: 쉬는 돈 확인 실패 {why(exc)})")
+        lots = lot_prices(M)
     out = {"asof": today.isoformat(), "universe": universe, "start_date": cfg["start_date"], "fx": fx,
            "deposits": [{"date": d.isoformat(), "krw": round(a)} for d, a in deps],
-           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"), stage, park["cost"])}
+           "sleeves": sleeves, "trades": tr, "rp": rp_room(pos, fx or 1.0, buying_power, cfg, today, waiting, (acct_cash or {}).get("rp"), stage, park["cost"], lots)}
     if universe != "kr":
         out["rp"]["auto"] = True      # 12-17 인선("tiger로 해줘요"): 쉬는 돈은 FA가 TIGER 머니마켓액티브로 스스로 굴린다
         out["park"] = park
