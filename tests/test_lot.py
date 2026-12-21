@@ -44,3 +44,12 @@ def test_round_up_within_own_cash():
 def test_no_change_without_frac():
     orders = [O("BRK", "buy", 100.0, None, "a")]
     assert lot.round_up(orders, {"BRK": P(800.0)}, {"BRK": 576.0}, None) == orders
+
+
+def test_performance_reads_mixed_kr_codes():
+    import performance as P
+    assert P._symbol("TIGER 머니마켓액티브(0043B0)") == "0043B0.KS"
+    assert P._symbol("TIGER 배당커버드콜액티브(472150)") == "472150.KS"
+    assert P._symbol("472150") == "472150.KS"
+    assert P._symbol("BRK.B") == "BRK-B" and P._symbol("SGOV") == "SGOV"
+    assert P._kr_code("SGOV") is None
