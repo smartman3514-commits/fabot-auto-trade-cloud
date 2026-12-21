@@ -340,6 +340,9 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
                       ctx["div_hist"], date.fromisoformat(cfg["start_date"]),
                       gold_start=date.fromisoformat(cfg.get("gold_start") or cfg["start_date"]), gold_ma=ctx["gold_ma"], ndx_closes=ctx.get("ndx_closes"),
                       tq_closes=ctx.get("tq_kr"))
+    if rb is None:   # 2026-12-21 인선: 순한 맛 구성은 1주의 0.1 이상 모이면 1주(lot.py) — 연말 비중 맞추기는 계획 수량 그대로
+        import lot
+        orders = lot.round_up(orders, ctx["pos"], ctx["prices"], lot.frac_for(cfg.get("profile")), say=print)
     if not any(o.side in ("buy", "sell") for o in orders):
         _say("오늘 살 것·팔 것 없음")
     if KIWOOM_MODE == "real":   # 2026-12-15 실전: 계좌에 실제로 있는 돈을 넘게 사지 않는다
