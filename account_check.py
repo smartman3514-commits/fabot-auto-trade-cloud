@@ -25,6 +25,7 @@ import requests
 import cooldown
 import fabot_kr as kr
 import fabot_v2 as v2
+import parking
 
 KST = timezone(timedelta(hours=9))
 USD_TOL_FRAC = .01        # 장부는 수수료를 안 빼서 실제보다 조금 크다 — 재원의 1%까지는 봐준다
@@ -67,20 +68,30 @@ def check_kis(problems: list[str], info: list[str]) -> dict[str, int]:
             actual[s.code] = real
         if real != book:
             problems.append(f"한투 {s.code}: 실제 {real}주 ≠ v2 장부 {book}주")
+    # 12-18: 쉬는 돈 자동 운용(parking.run_mock) — 머니마켓 ETF·SGOV 는 매매기록 장부와 맞춘다
+    trades = v2.fetch_v2_trades()
+    mm, sg = parking.ledger(trades, parking.NAME), parking.ledger(trades, parking.USD_NAME)
+    for code, bk, h in ((parking.CODE, mm, L.get_holding(parking.CODE)),
+                        (parking.USD_CODE, sg, O.get_overseas_holding(parking.USD_CODE, parking.KIS_USD_EXCG))):
+        real = h["qty"] if h else 0
+        if real:
+            actual[code] = real
+        if real != int(round(bk["qty"])):
+            problems.append(f"한투 {code}: 실제 {real}주 ≠ 쉬는 돈 장부 {bk['qty']:.0f}주")
     for row in L._inquire_balance_raw()["output1"]:       # v2 칸에 없는 국내 종목
         q = int(_num(row.get("hldg_qty")))
-        if q and row["pdno"] not in {s.code for s in v2.SLEEVES}:
+        if q and row["pdno"] not in {s.code for s in v2.SLEEVES} | {parking.CODE}:
             actual[row["pdno"]] = q
             problems.append(f"한투 {row['pdno']}: v2 칸에 없는 종목 {q}주")
     usd_real = O.get_overseas_order_capacity("TQQQ", "NASD", 100.0)["cash"]
-    usd_book = sum(p.cash for p in pos.values() if p.sleeve.currency == "USD")
+    usd_book = sum(p.cash for p in pos.values() if p.sleeve.currency == "USD") - sg["cost"] + sg["realized"]
     tol = USD_TOL_FRAC * float(cfg["usd_capital"])
     if usd_book > usd_real + tol:
         problems.append(f"한투 달러: v2 장부 현금 ${usd_book:,.2f} > 실제 주문가능 ${usd_real:,.2f} — v2가 없는 돈을 쓰려 할 수 있음")
     elif usd_real > usd_book + max(tol, 100):
         problems.append(f"한투 달러: 실제 ${usd_real:,.2f}가 v2 장부 ${usd_book:,.2f}보다 ${usd_real - usd_book:,.0f} 많음 — 기록이 빠졌을 수 있음")
     krw_real = L.get_cash_balance()
-    krw_book = sum(p.cash for p in pos.values() if p.sleeve.currency == "KRW")
+    krw_book = sum(p.cash for p in pos.values() if p.sleeve.currency == "KRW") - mm["cost"] + mm["realized"]
     if krw_book > krw_real + 1:
         problems.append(f"한투 원화: v2 장부 현금 {krw_book:,.0f}원 > 실제 {krw_real:,.0f}원")
     info.append(f"한투 v2: 달러 ${usd_real:,.0f}(장부 ${usd_book:,.0f}) · 원화 칸 장부 {krw_book:,.0f}원(계좌 {krw_real:,.0f}원, v2 밖 원화 포함)")
@@ -91,20 +102,24 @@ def check_kiwoom(problems: list[str], info: list[str]) -> dict[str, int]:
     """키움 국내포트."""
     import kiwoom_client as K
     cfg = kr.load_config()
-    pos = kr.build_ledger(cfg, kr.fetch_trades())
+    trades = kr.fetch_trades()
+    pos = kr.build_ledger(cfg, trades)
+    mm = parking.ledger(trades, parking.NAME)                 # 12-18 쉬는 돈 머니마켓 ETF
     h = K.get_domestic_holdings(mode="demo")
     actual = {str(x["stk_cd"]).lstrip("A"): int(_num(x["rmnd_qty"])) for x in h.get("acnt_evlt_remn_indv_tot", [])
               if _num(x.get("rmnd_qty")) > 0}
     book: dict[str, int] = {}
     for s in kr.SLEEVES:
         book[s.code] = book.get(s.code, 0) + int(round(pos[s.key].qty))
+    if mm["qty"] or parking.CODE in actual:
+        book[parking.CODE] = int(round(mm["qty"]))
     for code in sorted(set(book) | set(actual)):
         if actual.get(code, 0) != book.get(code, 0):
             what = "국내포트 칸에 없는 종목" if code not in book else "장부"
             problems.append(f"키움 {code}: 실제 {actual.get(code, 0)}주 ≠ {what} {book.get(code, 0)}주")
     c = K.get_domestic_cash_balance(mode="demo")
     krw_real = _num(c.get("d2_entra") or c.get("ord_alow_amt"))
-    krw_book = sum(p.cash for p in pos.values())
+    krw_book = sum(p.cash for p in pos.values()) - mm["cost"] + mm["realized"]
     tol = KRW_TOL_FRAC * float(cfg["krw_capital"])
     if abs(krw_real - krw_book) > tol:
         problems.append(f"키움 원화: 실제(결제 뒤) {krw_real:,.0f}원 ≠ 장부 {krw_book:,.0f}원 (차이 {krw_real - krw_book:+,.0f}원)")

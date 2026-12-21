@@ -59,3 +59,38 @@ jobs:
           set -o pipefail
           python -u fa_real.py --park $REAL_FLAG | tee park_result.txt
           if grep -q "체결되지 않음\|오류로 중단\|주문을 멈춤" park_result.txt; then exit 1; fi
+
+  # 12-18 인선("FA system도 같은 방식 적용해주고, 일관되게 하나로 통일해 줘요" → "모의도 실전처럼 실제 매매"):
+  # FA System 모의 두 계좌(한투 v2 · 키움 국내포트)도 같은 규칙(parking.run_mock)으로 쉬는 돈을 실제로 사고판다.
+  # 실전과 따로 돌아서 한쪽이 실패해도 다른 쪽은 그대로. 손으로 부르면 미리보기(주문 없음).
+  park-mock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: fa-mock-park-${{ matrix.broker }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        broker: [kis, kiwoom]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 모의 계좌 쉬는 돈 사고팔기
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FA_INTERNAL_KEY: ${{ secrets.FA_INTERNAL_KEY }}
+          KIS_PAPER_APP_KEY: ${{ secrets.KIS_PAPER_APP_KEY }}
+          KIS_PAPER_APP_SECRET: ${{ secrets.KIS_PAPER_APP_SECRET }}
+          KIS_PAPER_STOCK: ${{ secrets.KIS_PAPER_STOCK }}
+          KIWOOM_PAPER_APP_KEY: ${{ secrets.KIWOOM_PAPER_APP_KEY }}
+          KIWOOM_PAPER_APP_SECRET: ${{ secrets.KIWOOM_PAPER_APP_SECRET }}
+          MOCK_FLAG: ${{ (github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && '--live' || format('--market {0}', inputs.market) }}
+        run: |
+          set -o pipefail
+          python -u parking.py --mock ${{ matrix.broker }} $MOCK_FLAG | tee park_mock.txt
+          if grep -q "체결되지 않음\|오류로 중단\|주문을 멈춤" park_mock.txt; then exit 1; fi

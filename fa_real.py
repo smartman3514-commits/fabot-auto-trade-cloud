@@ -94,7 +94,8 @@ def _yahoo_tk(sl) -> str:
     return YAHOO_US.get(sl.code, sl.code) if sl.currency == "USD" else f"{sl.code}.KS"
 
 
-WAIT_KEYS = ("QLD", "QQQ")   # CAPE 가 막는 동안 절대 안 사는 칸
+WAIT_KEYS = ("QLD", "QQQ", "QL", "QQ")   # CAPE 가 막는 동안 절대 안 사는 칸(국내 ETF 구성 fabot_kr 의 같은 칸: QL·QQ)
+DIP_KEYS = ("TQQQ", "TQ")                # CAPE 막기 중에도 공포 매수를 하는 칸(국내 ETF 구성: TQ)
 # 12-18 인선("달러 ETF 살려고 원화로 기다리는 돈이 있잖아요"): TQQQ 는 CAPE 가 막아도 공포 매수(fabot_v2.dip_plan)를 한다.
 # 그런데 공포 매수는 한 번의 하락에 칸의 20%(DIP_BUDGET)까지만 쓴다 — 그만큼(넉넉히 25%)만 원화로 남기고 나머지는 쉬는 돈.
 # 공포 매수는 밤(미국 마감)에 정해져 그날 낮에 머니마켓 ETF 를 팔 수 없으니, 남겨 둔 몫으로 바로 산다.
@@ -119,13 +120,17 @@ def lot_prices(M) -> dict:
     """칸마다 지금 1주 값(달러 칸은 달러, 원화 칸은 원). 못 읽은 칸은 빠진다 — 그 칸은 쉬는 돈으로 세지 않는다(돈을 묶지 않는 쪽)."""
     import kiwoom_client as K
     out = {}
+    kis = getattr(M, "BROKER", "kiwoom") == "kis"           # FA System 한투 v2(모의)는 한투 시세로
     for s in getattr(M, "SLEEVES", ()):     # 칸 목록이 없는 엔진(시험용 가짜 등)이면 빈 값
         if s.rule in ("cash", "gold") or not s.code:
             continue
         try:
-            q = (K.get_overseas_quote(s.code, exchange=s.exchange, mode=M.KIWOOM_MODE) if s.currency == "USD"
-                 else K.get_domestic_quote(s.code, mode=M.KIWOOM_MODE))
-            px = K.abs_price(q.get("cur_prc") or 0)
+            if kis:
+                px = M.kis_us_price(s.code) if s.currency == "USD" else M.kis_kr_price(s.code)
+            else:
+                q = (K.get_overseas_quote(s.code, exchange=s.exchange, mode=M.KIWOOM_MODE) if s.currency == "USD"
+                     else K.get_domestic_quote(s.code, mode=M.KIWOOM_MODE))
+                px = K.abs_price(q.get("cur_prc") or 0)
             if px > 0:
                 out[s.key] = px
         except Exception as exc:  # noqa: BLE001
@@ -149,7 +154,8 @@ def rp_stage(cape: dict | None) -> str | None:
 
 
 def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, waiting: bool = False,
-            have: float | None = None, stage: str | None = None, parked: float = 0.0, prices: dict | None = None) -> dict:
+            have: float | None = None, stage: str | None = None, parked: float = 0.0, prices: dict | None = None,
+            usd_mult: float = (1 + 0.011) / 0.95) -> dict:
     """12-15 인선("RP 잡는 양도 알려줘요") — '당분간 안 쓸 돈'만.
     FA가 곧 쓸 수 있는 돈 = 칸마다 아직 안 산 현금(현금 칸 제외). 달러 칸 몫은 원화로 사니 ÷ 통합증거금 95%, 수수료 여유.
     RP 가능 = 계좌 원화 주문가능 − 그 돈 − 여유. 계좌가 RP 를 잡으면 주문가능이 그만큼 줄어 '더 넣어도 되는 양'이 된다.
@@ -157,12 +163,13 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     import live_book
     usd_need = sum(p.cash for p in pos.values() if p.sleeve.currency == "USD" and p.cash > 0)
     krw_need = sum(p.cash for p in pos.values() if p.sleeve.currency == "KRW" and p.sleeve.rule != "cash" and p.cash > 0)
-    usd_mult = (1 + 0.011) / 0.95
+    # usd_mult: 실전은 달러 칸을 원화로 산다(통합증거금 95% · 수수료 여유). 모의(FA System)는 달러가 따로 있어 수수료 여유만
     need = krw_need + usd_need * fx * usd_mult
+    won = lambda p: fx * usd_mult if p.sleeve.currency == "USD" else 1.0
     # 12-17 인선("RP 얼마나 잡아야 되는지 그 양도 화면에"): 쉬는 중인 칸의 돈은 '곧 쓸 돈'에서 뺀다
-    idle = {k: p for k, p in pos.items() if waiting and k in WAIT_KEYS + ("TQQQ",) and p.sleeve.currency == "USD"}
-    keep = lambda k, p: DIP_KEEP * (p.cash + (getattr(p, "cost", 0.0) or 0.0)) if k == "TQQQ" else 0.0   # 공포 매수 몫
-    need_all, wait = need, sum(max(0.0, p.cash - keep(k, p)) for k, p in idle.items() if p.cash > 0) * fx * usd_mult
+    idle = {k: p for k, p in pos.items() if waiting and k in WAIT_KEYS + DIP_KEYS}
+    keep = lambda k, p: DIP_KEEP * (p.cash + (getattr(p, "cost", 0.0) or 0.0)) if k in DIP_KEYS else 0.0   # 공포 매수 몫
+    need_all, wait = need, sum(max(0.0, p.cash - keep(k, p)) * won(p) for k, p in idle.items() if p.cash > 0)
     need -= wait
     # 12-18 인선("금 칸도 만들어줘요"): 금 칸은 차례(매달 1/6)로 풀린 몫만 살 수 있다 — 사흘 뒤까지 풀릴 몫만 남기고 나머지는
     # CAPE 와 상관없이 늘 쉬는 돈(gold_wait). 돈이 풀리는 날 낮 실행이 '곧 쓸 돈'이 늘어난 만큼 판다.
@@ -182,7 +189,7 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
         if k in idle or p.sleeve.rule in ("cash", "gold") or p.cash <= 0 or px <= 0:
             continue
         if can_spend(p) < LOT_MARGIN * px:
-            lot_wait += p.cash * (fx * usd_mult if p.sleeve.currency == "USD" else 1.0)
+            lot_wait += p.cash * won(p)
     need -= lot_wait
     need_all -= lot_wait
     out = {"need": round(need), "buying_power": round(buying_power) if buying_power is not None else None,
@@ -202,8 +209,8 @@ def rp_room(pos: dict, fx: float, buying_power: float | None, cfg: dict, today, 
     if monthly > 0 and nxt > start and nxt == live_book.first_open_day(nxt.year, nxt.month):
         w_cash = sum(p.sleeve.weight for p in pos.values() if p.sleeve.rule == "cash")
         w_usd = sum(p.sleeve.weight for p in pos.values() if p.sleeve.currency == "USD")
-        w_idle = sum(p.sleeve.weight * (1 - DIP_KEEP if k == "TQQQ" else 1) for k, p in idle.items())
-        add = monthly * (1 - w_cash - w_usd) + monthly * (w_usd - w_idle) * usd_mult
+        w_idle = lambda cur: sum(p.sleeve.weight * (1 - DIP_KEEP if k in DIP_KEYS else 1) for k, p in idle.items() if p.sleeve.currency == cur)
+        add = monthly * (1 - w_cash - w_usd - w_idle("KRW")) + monthly * (w_usd - w_idle("USD")) * usd_mult
         out["next_deposit"] = {"date": nxt.isoformat(), "add": round(add)}
         if buying_power is not None:
             out["room_next"] = max(0, round(buying_power - need - add - DEPOSIT_BUFFER))
