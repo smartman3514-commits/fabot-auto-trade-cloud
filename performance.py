@@ -41,9 +41,18 @@ def _price_on(series: dict[date, float], d: date) -> float | None:
     return vals[-1] if vals else None
 
 
+# 국내 종목 코드: 6자리 숫자 또는 TIGER 머니마켓액티브(0043B0)처럼 영문이 섞인 6자리(괄호 안). 12-21: 섞인 코드를 못 읽어 성과 계산이 실패했음
+_KR_CODE = re.compile(r"\(([0-9][0-9A-Z]{5})\)|\b(\d{6})\b")
+
+
+def _kr_code(ticker: str) -> str | None:
+    m = _KR_CODE.search(ticker)
+    return (m.group(1) or m.group(2)) if m else None
+
+
 def _symbol(ticker: str) -> str:
-    m = re.search(r"\d{6}", ticker)
-    return f"{m.group(0)}.KS" if m else ticker.replace(".", "-")
+    c = _kr_code(ticker)
+    return f"{c}.KS" if c else ticker.replace(".", "-")
 
 
 def _trades(account: str) -> list[dict]:
@@ -75,7 +84,7 @@ def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
                     continue
                 amt = float(t["quantity"]) * float(t["price"])
                 sign = -1 if t["action"] == "buy" else 1
-                if re.search(r"\d{6}", t["ticker"]):
+                if _kr_code(t["ticker"]):
                     krw += sign * amt
                 else:
                     usd += sign * amt
@@ -91,7 +100,7 @@ def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
                 if p is None:
                     ok = False
                     break
-                if re.search(r"\d{6}", t):
+                if _kr_code(t):
                     krw += q * p
                 else:
                     usd += q * p
