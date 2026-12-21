@@ -1349,6 +1349,10 @@ def run_live(dry_run: bool = False, force_market: str | None = None) -> None:
         gstart = date.fromisoformat(cfg.get("gold_start") or cfg["start_date"])
         orders = plan_kr(ctx["pos"], ctx["fg"], ctx["today_kst"],
                          gold={"start": gstart, "ma": ctx["gold_ma"], "price": ctx["prices"]["GOLD"]})
+    if rb is None:   # 2026-12-21 인선: 순한 맛 구성은 1주의 0.1 이상 모이면 1주(lot.py) — 연말 비중 맞추기는 계획 수량 그대로
+        import lot
+        orders = lot.round_up(orders, ctx["pos"], ctx["prices"], lot.frac_for(cfg.get("profile")),
+                              lambda k: OVERSEAS_FEE_MARGIN if sl[k].currency == "USD" else 0.0, say=print)
     if not any(o.side in ("buy", "sell") for o in orders):
         _say("오늘 살 것·팔 것 없음")
     if KIWOOM_MODE == "real" and BROKER != "kis":   # 2026-12-15 실전: 계좌에 실제로 있는 돈을 넘게 사지 않는다
