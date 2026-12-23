@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from collections import defaultdict
 
 import requests
@@ -55,8 +56,14 @@ def kiwoom_fees(rows: list[dict]) -> dict[int, float]:
         if _kr_code(t["ticker"]):
             by_day[t["trade_date"][:10]].append(t)
     for day, ts in sorted(by_day.items()):
-        j = K._post_readonly(K.MODE, "domestic", "ka10170", "/api/dostk/acnt",
-                             {"base_dt": day.replace("-", ""), "ottks_tp": "1", "ch_crd_tp": "0"})
+        for k in range(3):   # 12-23: 첫 조회가 빈 값으로 오는 날이 있었다(10-27) — 기록이 있는데 비면 다시 묻는다
+            j = K._post_readonly(K.MODE, "domestic", "ka10170", "/api/dostk/acnt",
+                                 {"base_dt": day.replace("-", ""), "ottks_tp": "1", "ch_crd_tp": "0"})
+            if j.get("tdy_trde_diary"):
+                break
+            time.sleep(1.5)
+        else:
+            print(f"  키움 {day}: 당일매매일지가 비어 있음(기록 {len(ts)}줄) — 다음 실행에서 다시")
         fee = {str(x.get("stk_cd", "")).lstrip("A"): float(x.get("cmsn_alm_tax") or 0) for x in j.get("tdy_trde_diary") or []}
         by_code = defaultdict(list)
         for t in ts:
