@@ -58,18 +58,30 @@ def _symbol(ticker: str) -> str:
 def _trades(account: str) -> list[dict]:
     env = cooldown._load_journal_env()
     r = requests.get(f"{env['SUPABASE_URL']}/rest/v1/trades",
-                     params={"select": "trade_date,ticker,action,quantity,price,created_at", "account": f"eq.{account}",
-                             "action": "in.(buy,sell)", "order": "created_at.asc"},
+                     params={"select": "trade_date,ticker,action,quantity,price,memo,created_at", "account": f"eq.{account}",
+                             "action": "in.(buy,sell,dividend)", "order": "created_at.asc"},
                      headers={"apikey": env["SUPABASE_SERVICE_KEY"], "Authorization": f"Bearer {env['SUPABASE_SERVICE_KEY']}"},
                      timeout=15)
     r.raise_for_status()
     return r.json()
 
 
+def fee_of(t: dict) -> float:
+    """12-22 인선(절대 원칙: 모의 = 실제): fee_sync.py 가 메모 끝에 붙인 증권사 실제 수수료(원 또는 달러). 없으면 0."""
+    m = FEE_RE.search(t.get("memo") or "")
+    return float(m.group(1).replace(",", "")) if m else 0.0
+
+
+FEE_RE = re.compile(r"실제 수수료 \$?([\d,.]+)")
+
+
 def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
     """시작일부터 오늘까지 날마다 평가액(원). 반환: 날짜별 값, 수익률, MDD, 오늘 매매."""
     today = datetime.now(KST).date()
-    trades = _trades(account)
+    rows = _trades(account)
+    # 12-23: 실제로 받은 배당(예탁원, 원화)은 현금에 넣는다. '현금(이자…)'는 실제로 안 들어오는 추정 이자라 뺀다. FA System 과 같게.
+    divs = [t for t in rows if t["action"] == "dividend" and not str(t["ticker"]).startswith("현금")]
+    trades = [t for t in rows if t["action"] in ("buy", "sell")]
     fx = _closes("KRW=X", start)
     series = {t: _closes(_symbol(t), start) for t in {x["ticker"] for x in trades}}
     fx0 = _price_on(fx, start) or _price_on(fx, today)
@@ -84,10 +96,12 @@ def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
                     continue
                 amt = float(t["quantity"]) * float(t["price"])
                 sign = -1 if t["action"] == "buy" else 1
+                amt -= sign * fee_of(t)   # 산 돈은 수수료만큼 더, 판 돈은 덜
                 if _kr_code(t["ticker"]):
                     krw += sign * amt
                 else:
                     usd += sign * amt
+            krw += sum(float(t["quantity"]) * float(t["price"]) for t in divs if t["trade_date"] <= d.isoformat())
             qty: dict[str, float] = {}
             for t in trades:
                 if t["trade_date"] <= d.isoformat():

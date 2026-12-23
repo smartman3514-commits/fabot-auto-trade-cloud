@@ -16,3 +16,10 @@ def test_greed_memo_still_detected():
     import fabot_v2 as v2
     t = {"action": "sell", "memo": f"F&G 80 ≥ {v2.SELL_ALL} — 탐욕 매도 · 실제 수수료 $3.1234"}
     assert v2.is_greed_sell(t)
+
+
+def test_performance_fee_of():
+    import performance as P
+    assert P.fee_of({"memo": "x · 실제 수수료 8,720원"}) == 8720
+    assert P.fee_of({"memo": "x · 실제 수수료 $6.4952"}) == 6.4952
+    assert P.fee_of({"memo": "없음"}) == 0
