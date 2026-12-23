@@ -3,6 +3,7 @@ FA System 장부 자산·그래프가 실제 계좌와 같게). 주문은 내지
 
 어디서 읽나(12-22 확인, probe_fees):
 - 키움 국내포트: 당일매매일지(ka10170) — 날짜·종목마다 '수수료+제세금(cmsn_alm_tax)'. 키움 모의는 0.35%(실계좌 0.015%와 다름).
+  키움 모의는 일지를 두 달쯤만 둔다(12-23: 10-27 일지가 빈 줄로 옴 — 12-22 확인 때 받은 8,720원으로 채움). 매일 돌아서 새 매매는 놓치지 않는다.
   같은 날 같은 종목 기록이 여러 줄이면 금액 비율로 나눈다.
 - 한투 v2 원화: 주식일별주문체결조회(VTTC0081R) 날짜별 '추정제비용합계(prsm_tlex_smtl)'를 그날 원화 기록에 금액 비율로.
 - 한투 v2 달러: 한투 모의 해외는 수수료를 따로 주지 않아, 장부 달러 − 실제 주문가능 달러(= 실제로 빠진 비용)를
@@ -59,7 +60,7 @@ def kiwoom_fees(rows: list[dict]) -> dict[int, float]:
         for k in range(3):   # 12-23: 첫 조회가 빈 값으로 오는 날이 있었다(10-27) — 기록이 있는데 비면 다시 묻는다
             j = K._post_readonly(K.MODE, "domestic", "ka10170", "/api/dostk/acnt",
                                  {"base_dt": day.replace("-", ""), "ottks_tp": "1", "ch_crd_tp": "0"})
-            if j.get("tdy_trde_diary"):
+            if any(str(x.get("stk_cd") or "").strip() for x in j.get("tdy_trde_diary") or []):
                 break
             time.sleep(1.5)
         else:
