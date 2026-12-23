@@ -67,12 +67,12 @@ def _trades(account: str) -> list[dict]:
 
 
 def fee_of(t: dict) -> float:
-    """12-22 인선(절대 원칙: 모의 = 실제): fee_sync.py 가 메모 끝에 붙인 증권사 실제 수수료(원 또는 달러). 없으면 0."""
+    """12-23 인선(모의도 실매매 수수료와 같게): fee_sync.py 가 메모 끝에 붙인 실계좌 요율 수수료(원 또는 달러). 없으면 0."""
     m = FEE_RE.search(t.get("memo") or "")
     return float(m.group(1).replace(",", "")) if m else 0.0
 
 
-FEE_RE = re.compile(r"실제 수수료 \$?([\d,.]+)")
+FEE_RE = re.compile(r"(?:실제|실계좌) 수수료 \$?([\d,.]+)")
 
 
 def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:

@@ -1,5 +1,5 @@
-name: 매매 기록에 실제 수수료 붙이기 (한투 v2 · 키움 국내포트, 주문 없음)
-# 2026-12-22 인선(절대 원칙 시뮬레이션·모의 = 실제): FA System 장부가 증권사가 실제로 뗀 수수료만큼 빠지게.
+name: 매매 기록에 실계좌 수수료 붙이기 (한투 v2 · 키움 국내포트, 주문 없음)
+# 2026-12-23 인선 "모의계좌도 실매매 수수료와 같게": 모의 증권사가 뗀 값(키움 모의 0.35%) 말고 실계좌 요율로.
 # 국내 매매가 끝난 뒤(16:30 KST)와 미국 매매가 끝난 뒤(06:30 KST). 늦게 돌아도 같은 결과(이미 붙은 값은 새 값으로 바꿈).
 on:
   schedule:
@@ -21,9 +21,4 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          KIS_PAPER_APP_KEY: ${{ secrets.KIS_PAPER_APP_KEY }}
-          KIS_PAPER_APP_SECRET: ${{ secrets.KIS_PAPER_APP_SECRET }}
-          KIS_PAPER_STOCK: ${{ secrets.KIS_PAPER_STOCK }}
-          KIWOOM_PAPER_APP_KEY: ${{ secrets.KIWOOM_PAPER_APP_KEY }}
-          KIWOOM_PAPER_APP_SECRET: ${{ secrets.KIWOOM_PAPER_APP_SECRET }}
         run: python -u fee_sync.py
