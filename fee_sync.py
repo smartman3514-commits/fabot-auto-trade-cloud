@@ -71,6 +71,8 @@ def kiwoom_fees(rows: list[dict]) -> dict[int, float]:
         for code, g in by_code.items():
             if code in fee:
                 out.update(_split(g, fee[code]))
+            else:
+                print(f"  키움 {day}: {code} 수수료를 못 찾음(일지 종목 {sorted(fee)} · 합계 {({k: v for k, v in j.items() if k.startswith('tot_')})})")
     return out
 
 
