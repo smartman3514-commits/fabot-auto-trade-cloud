@@ -324,6 +324,10 @@ def execute_us(side: str, qty: int, account: str, mode: str, say, note: str) -> 
     return n
 
 
+# 12-28: 모의는 수천 주라 90초로는 200~350주씩만 팔렸다(연말 비중 맞추기 전에 못 끝냄) → 모의만 더 오래 따라간다. 실전은 그대로 90초
+MOCK_CHASE = {"max_reprices": 40, "max_seconds": 480.0}
+
+
 def execute(side: str, qty: int, account: str, mode: str, say, note: str) -> int:
     """지정가로 주문하고 '계좌 수량이 실제로 바뀐 만큼'만 기록한다. 다 안 되면 남은 주문은 취소하고 다음 실행에 다시."""
     import fill_price
@@ -334,7 +338,7 @@ def execute(side: str, qty: int, account: str, mode: str, say, note: str) -> int
         print("  걸려 있는 주문이 있어 이번엔 쉼")
         return 0
     before = holding_qty(mode)
-    ch = KiwoomChaseOrder(CODE, side, qty, max_reprices=10, max_seconds=90.0, poll_interval=3.0)
+    ch = KiwoomChaseOrder(CODE, side, qty, **(MOCK_CHASE if mode == MOCK_KIWOOM_MODE else {"max_reprices": 10, "max_seconds": 90.0}), poll_interval=3.0)
     n, err = _settle(ch, qty, side, before, lambda: holding_qty(mode))
     if n <= 0:
         return _failed(NAME, err, say)
@@ -476,7 +480,7 @@ def execute_kis(side: str, qty: int, account: str, say, note: str) -> int:
     import live_order_executor as L
     from cooldown import log_trade
     before = _kis_mm_held()
-    ch = L.ChaseOrder(CODE, side, qty, max_reprices=10, max_seconds=90.0)
+    ch = L.ChaseOrder(CODE, side, qty, **MOCK_CHASE)
     err = None
     try:
         asyncio.run(ch.run())

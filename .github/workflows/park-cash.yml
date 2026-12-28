@@ -65,7 +65,7 @@ jobs:
   # 실전과 따로 돌아서 한쪽이 실패해도 다른 쪽은 그대로. 손으로 부르면 미리보기(주문 없음).
   park-mock:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 22
     concurrency:
       group: fa-mock-park-${{ matrix.broker }}
       cancel-in-progress: false
@@ -92,5 +92,11 @@ jobs:
           MOCK_FLAG: ${{ (github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && '--live' || format('--market {0}', inputs.market) }}
         run: |
           set -o pipefail
-          python -u parking.py --mock ${{ matrix.broker }} $MOCK_FLAG | tee park_mock.txt
+          # 12-28: 한투 모의 접속(토큰)이 자주 막힌다(1분 1회 제한 403·연결 시간 초과). 주문을 내기 전에 막힌 때만 75초 뒤 다시, 모두 4번까지
+          for i in 1 2 3 4; do
+            python -u parking.py --mock ${{ matrix.broker }} $MOCK_FLAG | tee park_mock.txt && rc=0 || rc=$?
+            if [ "$i" = 4 ] || grep -q "주문 접수" park_mock.txt || ! grep "오류로 중단" park_mock.txt | grep -q "tokenP"; then break; fi
+            echo "(접속이 막혀 75초 뒤 다시 — ${i}번째)"; sleep 75
+          done
+          [ "$rc" = 0 ] || exit "$rc"
           if grep -q "체결되지 않음\|오류로 중단\|주문을 멈춤" park_mock.txt; then exit 1; fi
