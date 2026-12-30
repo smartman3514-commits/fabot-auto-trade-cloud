@@ -1,0 +1,130 @@
+{
+ "account_key": "v2_real",
+ "account": "키움 실전",
+ "made_at": "2026-12-30T06:20:34",
+ "prices": {
+  "TQQQ": 53.79,
+  "QLD": 77.1197,
+  "QQQ": 279.18,
+  "SCHD": 34.97,
+  "BRK": 591.04,
+  "CC_DIV": 13870.0,
+  "CC_NAS": 9075.0,
+  "GOLD": 21340.0,
+  "CASH": 1.0
+ },
+ "fx": 1331.780029296875,
+ "approved": true,
+ "approved_note": "한 번 승인(standing)으로 자동",
+ "groups": {
+  "KRW": {
+   "date": "2026-12-30",
+   "steps": [
+    {
+     "sleeve": "CC_DIV",
+     "name": "TIGER 배당커버드콜액티브(472150)",
+     "value": 9300.0,
+     "target": 9251.809549647314,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "CC_NAS",
+     "name": "TIGER 미국나스닥100타겟데일리커버드콜(486290)",
+     "value": 9300.0,
+     "target": 9251.809549647314,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "GOLD",
+     "name": "ACE KRX금현물(411060)",
+     "value": 348090.0,
+     "target": 348186.38090070535,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "CASH",
+     "name": "현금",
+     "value": 0.0,
+     "target": 0.0,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    }
+   ]
+  },
+  "USD": {
+   "date": "2026-12-31",
+   "steps": [
+    {
+     "sleeve": "TQQQ",
+     "name": "TQQQ",
+     "value": 196.4874111414576,
+     "target": 196.4874111414576,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "QLD",
+     "name": "QLD",
+     "value": 196.4874111414576,
+     "target": 196.4874111414576,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "QQQ",
+     "name": "QQQM",
+     "value": 42.09364923299688,
+     "target": 42.09364923299689,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "SCHD",
+     "name": "SCHD",
+     "value": 21.04682461649844,
+     "target": 21.046824616498444,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    },
+    {
+     "sleeve": "BRK",
+     "name": "BRK.B",
+     "value": 21.04682461649844,
+     "target": 21.046824616498444,
+     "action": "none",
+     "qty": 0,
+     "amount": 0.0,
+     "note": "어긋남이 0.5% 안 — 하지 않음",
+     "move": 0.0
+    }
+   ]
+  }
+ }
+}
