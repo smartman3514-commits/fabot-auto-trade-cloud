@@ -1,4 +1,5 @@
 """연말 비중 맞추기 계획(rebalance.py) — 키움 국내포트 11-10 장부로 손계산과 같은지."""
+import pytest
 import fabot_kr as K
 import rebalance as R
 
@@ -6,6 +7,12 @@ TR = [{"trade_date": "2026-11-05", "ticker": "TIGER 배당커버드콜액티브(
       {"trade_date": "2026-11-05", "ticker": "TIGER 미국나스닥100타겟데일리커버드콜(486290)", "action": "buy", "quantity": 693, "price": 6758212 / 693},
       {"trade_date": "2026-11-10", "ticker": "ACE KRX금현물(411060)", "action": "buy", "quantity": 1138, "price": 24750}]
 PX = {"TQ": 20000, "QL": 20000, "QQ": 25000, "DIV": 15000, "CCD": 14705, "CCN": 9340, "GOLD": 24750}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_plans(tmp_path, monkeypatch):
+    """12-31: 진짜 연말 계획 파일(rebalance_plans/kr_2026.json, 12-30 자동 실행)을 시험이 읽어 3개가 깨졌다 — 빈 폴더로."""
+    monkeypatch.setattr(R, "PLAN_DIR", tmp_path / "no_plans")
 
 
 def test_kr_plan_matches_hand_calc():
