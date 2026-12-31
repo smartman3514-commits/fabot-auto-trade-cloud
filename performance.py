@@ -75,6 +75,36 @@ def fee_of(t: dict) -> float:
 FEE_RE = re.compile(r"(?:실제|실계좌) 수수료 \$?([\d,.]+)")
 
 
+# 12-31 인선("왜 매매차익의 세금은 안 뺀 건가요?" → "변경해줘요", 절대 원칙: 모의 = 실제): 팔아서 번 돈의 세금. FA System·FA여정과 같은 계산.
+# 시작일(10-27)부터 모두(수수료와 같게). 국내 상장 해외·원자재·채권 ETF 는 판 날 번 돈의 15.4%(472150 국내주식형은 비과세), 미국 상품은 1년 번 돈 − 250만 원의 22% 를 이듬해 5월 31일에.
+GAIN_TAX_FROM, GAIN_TAXFREE = "2026-10-27", {"472150"}
+
+
+def sale_taxes(trades: list[dict], fx_on) -> list[tuple[str, float]]:
+    """장부 → [(내는 날, 세금 원)]. 산 값은 평균, 수수료 포함. trades 는 기록 순서."""
+    have: dict[str, list[float]] = {}
+    out, us = [], {}
+    for t in trades:
+        k, q = t["ticker"], float(t["quantity"])
+        buy = t["action"] == "buy"
+        amt = q * float(t["price"]) + (fee_of(t) if buy else -fee_of(t))
+        h = have.setdefault(k, [0.0, 0.0])
+        if buy:
+            h[0] += q; h[1] += amt
+            continue
+        if h[0] > 0:
+            cb = h[1] * min(1.0, q / h[0]); gain, day = amt - cb, str(t["trade_date"])[:10]
+            code = _kr_code(k)
+            if not code:
+                us[int(day[:4])] = us.get(int(day[:4]), 0.0) + gain * fx_on(day)
+            elif gain > 0 and day >= GAIN_TAX_FROM and code not in GAIN_TAXFREE:
+                out.append((day, float(int(gain * .154))))
+            h[1] -= cb
+        h[0] = max(0.0, h[0] - q)
+    out += [(f"{y + 1}-05-31", float(int((g - 2_500_000) * .22))) for y, g in us.items() if g > 2_500_000]
+    return out
+
+
 def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
     """시작일부터 오늘까지 날마다 평가액(원). 반환: 날짜별 값, 수익률, MDD, 오늘 매매."""
     today = datetime.now(KST).date()
@@ -86,6 +116,7 @@ def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
     series = {t: _closes(_symbol(t), start) for t in {x["ticker"] for x in trades}}
     fx0 = _price_on(fx, start) or _price_on(fx, today)
     start_value = usd_cap * fx0 + krw_cap
+    taxes = sale_taxes(trades, lambda day: _price_on(fx, date.fromisoformat(day)) or fx0)
     points = []
     d = start
     while d <= today:
@@ -102,6 +133,7 @@ def equity(account: str, start: date, usd_cap: float, krw_cap: float) -> dict:
                 else:
                     usd += sign * amt
             krw += sum(float(t["quantity"]) * float(t["price"]) for t in divs if t["trade_date"] <= d.isoformat())
+            krw -= sum(x for day, x in taxes if day <= d.isoformat())
             qty: dict[str, float] = {}
             for t in trades:
                 if t["trade_date"] <= d.isoformat():
